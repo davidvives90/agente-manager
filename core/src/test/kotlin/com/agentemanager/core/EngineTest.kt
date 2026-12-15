@@ -1,0 +1,141 @@
+package com.agentemanager.core
+
+import com.agentemanager.core.engine.*
+import com.agentemanager.core.gen.WorldGenerator
+import com.agentemanager.core.model.*
+import kotlin.random.Random
+import kotlin.test.*
+
+class EngineTest {
+    private val world = WorldGenerator(42).generate()
+    private val agency = Agency.starting("Test").copy(reputation = 40)
+
+    private fun pick(tier: Int): Pair<Player, Club> {
+        val club = world.clubs.first { it.tier == tier && it.country == Country.SPAIN }
+        val p = world.players.first { it.clubId == club.id && it.age < 28 }
+        return p to club
+    }
+
+    @Test fun worldHasFiveCountriesFourTiersAndUniqueClubNames() {
+        assertEquals(20, world.leagues.size)
+        assertEquals(5 * 74, world.clubs.size)
+        assertEquals(world.clubs.size, world.clubs.map { it.name }.toSet().size)
+        assertEquals(3, world.players.count { it.isClient })
+        assertTrue(world.players.filter { it.isClient }.all { it.age <= 19 })
+    }
+
+    @Test fun modestDemandIsAccepted() {
+        val (p, _) = pick(1)
+        val buyer = world.clubs.first { it.tier == 1 && it.country == Country.ENGLAND }
+        val sellerClub = world.clubs.first { it.id == p.clubId }
+        val e = NegotiationEngine(Random(1))
+        var s = e.open(1, NegotiationKind.TRANSFER, p, buyer.copy(transferBudget = Long.MAX_VALUE / 4), sellerClub, agency)
+        s = s.copy(buyerMaxFee = s.sellerAsk + 1) // forzar acuerdo entre clubes
+        s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = s.clubOffer.salary - 1)), p, agency)
+        assertEquals(NegotiationStatus.AGREED, s.status)
+        val settle = Economy.settle(s)
+        assertTrue(settle.agencyIncome > 0)
+    }
+
+    @Test fun greedyDemandsExhaustPatience() {
+        val (p, club) = pick(2)
+        val e = NegotiationEngine(Random(2))
+        var s = e.open(2, NegotiationKind.RENEWAL, p, club, null, agency)
+        var rounds = 0
+        while (s.isOpen && rounds < 30) {
+            s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = s.limits.maxSalary * 5, agentFeePct = 15)), p, agency)
+            rounds++
+        }
+        assertEquals(NegotiationStatus.BROKEN_OFF, s.status)
+        assertTrue(s.clubRelationDelta < 0)
+    }
+
+    @Test fun counterOfferNeverExceedsLimits() {
+        val (p, club) = pick(1)
+        val e = NegotiationEngine(Random(3))
+        var s = e.open(3, NegotiationKind.RENEWAL, p, club, null, agency)
+        repeat(4) {
+            if (s.isOpen) s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = s.limits.maxSalary * 2)), p, agency)
+            assertTrue(s.clubOffer.salary <= s.limits.maxSalary)
+        }
+    }
+
+    @Test fun acceptingCounterClosesDeal() {
+        val (p, club) = pick(2)
+        val e = NegotiationEngine(Random(4))
+        var s = e.open(4, NegotiationKind.RENEWAL, p, club, null, agency)
+        s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = (s.limits.maxSalary * 1.3).toLong())), p, agency)
+        if (s.isOpen) s = e.apply(s, AgentMove.AcceptOffer, p, agency)
+        assertEquals(NegotiationStatus.AGREED, s.status)
+    }
+
+    @Test fun threatenFreeExitRaisesCeiling() {
+        val (p0, club) = pick(1)
+        val p = p0.copy(contractYearsLeft = 1)
+        val e = NegotiationEngine(Random(5))
+        val s = e.open(5, NegotiationKind.RENEWAL, p, club, null, agency)
+        val after = e.apply(s, AgentMove.Tactic(PressureTactic.THREATEN_FREE_EXIT), p, agency)
+        assertTrue(after.limits.maxSalary > s.limits.maxSalary)
+        assertTrue(after.clubRelationDelta < 0)
+        // no se puede usar dos veces
+        val again = e.apply(after, AgentMove.Tactic(PressureTactic.THREATEN_FREE_EXIT), p, agency)
+        assertEquals(after.limits, again.limits)
+    }
+
+    @Test fun forceTransferLowersAsk() {
+        val (p, seller) = pick(2)
+        val buyer = world.clubs.first { it.tier == 1 }
+        val e = NegotiationEngine(Random(6))
+        val s = e.open(6, NegotiationKind.TRANSFER, p, buyer, seller, agency)
+        val after = e.apply(s, AgentMove.Tactic(PressureTactic.FORCE_TRANSFER_REQUEST), p, agency)
+        assertTrue(after.sellerAsk < s.sellerAsk)
+        assertTrue(after.playerCoachDelta < 0)
+    }
+
+    @Test fun vetoedClubRefusesToTalk() {
+        val (p, club) = pick(2)
+        val s = NegotiationEngine(Random(7)).open(7, NegotiationKind.RENEWAL, p, club.copy(agentRelation = -80), null, agency)
+        assertEquals(NegotiationStatus.BROKEN_OFF, s.status)
+    }
+
+    @Test fun eventsAreGeneratedAndResolvable() {
+        val sim = EventSimulator(Random(8))
+        val clients = world.players.filter { it.clubId != null }.take(60).map { it.copy(isClient = true) }
+        val clubs = world.clubs.associateBy { it.id }
+        val events = (1..10).flatMap { sim.weeklyEvents(clients, clubs, agency.copy(phase = Phase.FIRST_HALF)) }
+        assertTrue(events.isNotEmpty())
+        events.forEach { ev ->
+            assertTrue(ev.choices.isNotEmpty())
+            ev.choices.forEach { sim.resolve(it) }
+        }
+        val market = (1..5).flatMap { sim.dailyMarketEvents(clients, world.clubs, agency.copy(dayOrWeek = 15)) }
+        assertTrue(market.any { it.kind == EventKind.DEADLINE_OFFER })
+    }
+
+    @Test fun calendarCyclesThroughSeason() {
+        var a = Agency.starting("x")
+        var seasonEnds = 0
+        repeat(2 * GameCalendar.WINDOW_DAYS + 2 * GameCalendar.WEEKS_PER_HALF) {
+            val t = GameCalendar.advance(a); a = t.agency; if (t.seasonEnded) seasonEnds++
+        }
+        assertEquals(1, seasonEnds)
+        assertEquals(Phase.SUMMER_WINDOW, a.phase)
+        assertEquals(2, a.season)
+    }
+
+    @Test fun youngPlayersDevelop() {
+        val (p, club) = pick(4)
+        val young = p.copy(age = 17, ca = 50, pa = 150, seasonMinutes = 2500, professionalism = 18)
+        val dev = PlayerDevelopment.endOfSeason(young, club.copy(squadQuality = 80), Random(9))
+        assertTrue(dev.ca > young.ca, "CA ${dev.ca}")
+        assertEquals(18, dev.age)
+    }
+
+    @Test fun upgradesCostMoney() {
+        val rich = agency.copy(money = 1_000_000)
+        val after = Economy.buy(rich, Economy.Upgrade.OFFICE)!!
+        assertEquals(2, after.officeLevel)
+        assertTrue(after.money < rich.money)
+        assertNull(Economy.buy(agency.copy(money = 0), Economy.Upgrade.OFFICE))
+    }
+}
