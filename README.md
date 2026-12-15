@@ -83,7 +83,17 @@ agente-manager/
 - **Temporada (2 × 16 semanas):** se simulan minutos, forma, moral y lesiones; aparecen dilemas (fiestas, conflictos con el míster, lesiones, crisis en redes, patrocinios, focos vs entrenamiento, renovaciones, agentes rivales, auditorías). Se pagan los gastos fijos de la agencia.
 - **Fin de temporada:** los jugadores evolucionan (CA hacia PA), cumplen años, pierden un año de contrato; los que acaban contrato quedan libres.
 
-## 6. Compilar en local
+## 6. Fase 2: profundidad y capa final
+
+Todo el diseño (fórmulas, tablas de las 18 personalidades, trasfondos, 32 logros, catálogo de eventos, mapa de navegación, auditoría de balance y checklist del APK) está en **[docs/DISENO_FASE2.md](docs/DISENO_FASE2.md)**. Resumen:
+
+- **Negociación avanzada:** paciencia, apalancamiento y estilo del director; filtraciones, amenaza Bosman, rebeldía, operación puente, cláusula estratégica; la IA del club responde con grada, desprestigio, oferta relámpago y variables trampa; después hay que convencer al propio jugador.
+- **Scouting con niebla de guerra:** horquillas de CA/PA según estrellas del ojeador y tiempo de seguimiento, falsos positivos, rasgos ocultos (cristal, desarrollo tardío, estancado), torneos juveniles, poaching y filtros inteligentes.
+- **Entorno y marketing:** 4 entornos, tutor y aislamiento, carisma 1–100, patrocinios por niveles, exclusivas y documentales, sobrecarga mediática y crisis de imagen.
+- **Enganche:** Deadline Day por horas, 5 superagencias rivales con ranking y gala, favores, oficinas de cafetería a torre, jet y palco, moralidad Protector/Tiburón, cisnes negros.
+- **Partidas:** creador de agente, 5 ranuras con autoguardado de emergencia, duplicar, exportar/importar `.json`, y logros globales compartidos.
+
+## 7. Compilar en local
 
 ```bash
 ./gradlew :core:test           # tests del motor (solo JDK 17+)
@@ -92,4 +102,4 @@ agente-manager/
 
 Cada push a `main` compila, ejecuta los tests y publica automáticamente una Release `v0.X.N` con el APK adjunto.
 
-> El APK de release se firma con la clave de debug del runner si no configuras los secrets `KEYSTORE_*`. Funciona para instalar, pero cada versión lleva una firma distinta: para actualizar sin desinstalar, configura un keystore propio (ver `app/build.gradle.kts`).
+> **Antes de actualizar el APK, exporta tus ranuras** (menú de ranuras → Exportar). El APK de release se firma con la clave de debug del runner si no configuras los secrets `KEYSTORE_*`. Funciona para instalar, pero cada versión lleva una firma distinta: para actualizar sin desinstalar, configura un keystore propio (ver `app/build.gradle.kts`).
