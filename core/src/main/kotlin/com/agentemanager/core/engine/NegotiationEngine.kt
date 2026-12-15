@@ -1,27 +1,43 @@
 package com.agentemanager.core.engine
 
-import com.agentemanager.core.model.Agency
-import com.agentemanager.core.model.Club
-import com.agentemanager.core.model.Player
-import com.agentemanager.core.model.Valuation
+import com.agentemanager.core.model.*
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
+/** Todo lo que el motor necesita saber en cada turno, además del estado. */
+data class NegotiationContext(
+    val player: Player,
+    val agency: Agency,
+    /** Club con el que negocias (comprador o el actual en renovaciones) */
+    val club: Club,
+    /** Club actual del jugador (null si es libre) */
+    val currentClub: Club?,
+    /** Juvenil de tu agencia candidato a "operación puente" */
+    val packageCandidate: Player? = null,
+)
+
 /**
- * Motor de negociación. Puro Kotlin, sin dependencias de Android: se puede testear en JVM.
+ * Motor de negociación avanzada: Tensión, Paciencia y Apalancamiento.
  *
- * Modelo: el Director Deportivo (DD) tiene unos límites ocultos ([ClubLimits]) calculados a partir del
- * valor del jugador, la necesidad deportiva del club, su presupuesto, tu reputación y tu relación con el club.
- * Cada exigencia del agente se puntúa como "paquete" (coste total para el club). Si cabe en sus límites, acepta.
- * Si no, pierde paciencia en proporción a tu codicia y contraoferta acercándose a tu petición sin pasar sus límites.
- * Las tácticas de presión modifican los límites a cambio de paciencia, relación y reputación.
+ * 1. LÍMITES OCULTOS del director (ClubLimits) =
+ *      salarioJusto(CA, división) × necesidad × relación × reputación × carisma × deadline × entorno × ruido
+ * 2. RATIO DE CODICIA de una propuesta = coste del paquete / presupuesto del club para esos años.
+ *      coste = salario·años + prima + primas·años·P(objetivos) + comisión% · salario·años + oculta·1.3 + %futura venta
+ * 3. PACIENCIA: cada ronda sin acuerdo cuesta
+ *      (6 + 45·max(0, ratio−1) + 6·puntosInasumibles + 1.5·ronda) × estiloDirector × (1.3 − apalancamiento/100)
+ *      × (1 − 0.08·abogados) × (0.75 si deadline) × (1.2 si te pilló un farol)
+ * 4. APALANCAMIENTO (0..100) = 30 + 60·(necesidad−1) + 12·(2 − añosContrato en renovaciones) + forma/5 + reputación/5 + bonus tácticas
+ *      Acelera la concesión del club y frena su pérdida de paciencia.
+ * 5. Tácticas del agente y de la IA del club modifican límites, paciencia, relación, reputación y moralidad.
+ * 6. Cuando el club dice sí en un traspaso/libre, tu cliente decide (PlayerDecision) y puede que tengas que convencerle.
+ * 7. Deadline Day: pánico desde las 18:00 (+20–40% límites) y riesgo de fax entre las 23:00 y las 23:59 (15%).
  */
 class NegotiationEngine(private val rng: Random = Random.Default) {
 
-    // ---------------------------------------------------------------- apertura
+    // ================================================================= apertura
 
     fun open(
         id: Long,
@@ -30,22 +46,25 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
         club: Club,
         sellingClub: Club?,
         agency: Agency,
-        lawyerLevel: Int = agency.lawyers,
     ): NegotiationState {
         val need = clubNeed(player, club)
         val limits = computeLimits(player, club, kind, agency, need)
-        val opening = openingOffer(player, club, kind, limits)
+        val opening = openingOffer(player, kind, limits)
         val value = player.marketValue
         val sellerAsk = if (kind == NegotiationKind.TRANSFER && sellingClub != null) {
-            (value * (1.05 + player.contractYearsLeft * 0.08) * rng.range(0.95, 1.15)).roundToLong()
+            val loyalBonus = if (player.personality == Personality.LOYAL) 1.15 else 1.0
+            (value * (1.05 + player.contractYearsLeft * 0.08) * loyalBonus * rng.range(0.95, 1.15)).roundToLong()
         } else 0L
         val buyerMax = if (kind == NegotiationKind.TRANSFER) {
             min(club.transferBudget, (value * need * rng.range(0.9, 1.3) * if (agency.isDeadlineDay) 1.2 else 1.0).roundToLong())
         } else 0L
-        val patience = (60 + club.agentRelation / 4 + agency.reputation / 5 + lawyerLevel * 5).coerceIn(25, 100)
+        val agent = agency.agent
+        val distrust = if (club.prestige > 70) agent.background.traditionalClubDistrust else 0
+        val patience = (60 + club.agentRelation / 4 + agency.reputation / 5 + agency.lawyers * 5 + (agent.negotiation - 5) * 2 - distrust)
+            .coerceIn(25, 100)
 
         val intro = buildList {
-            add(ChatMessage(Sender.SYSTEM, "${kind.display}: ${player.fullName} ↔ ${club.name}"))
+            add(ChatMessage(Sender.SYSTEM, "${kind.display}: ${player.fullName} ↔ ${club.name} · Director ${club.directorStyle.display.lowercase()}"))
             add(ChatMessage(Sender.DIRECTOR, greeting(kind, player, club, need), if (need > 1.1) Tone.POSITIVE else Tone.NEUTRAL))
             add(ChatMessage(Sender.DIRECTOR, "Nuestra propuesta inicial: ${describe(opening)}"))
             if (kind == NegotiationKind.TRANSFER && sellingClub != null) {
@@ -59,34 +78,39 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
                     )
                 )
             }
+            if (player.environment == Environment.TOXIC) add(ChatMessage(Sender.SYSTEM, "El entorno del jugador ya ha llamado al club por su cuenta. Eso complica las cosas.", Tone.TENSE))
             if (club.agentRelation < -30) add(ChatMessage(Sender.DIRECTOR, "Le seré sincero: no nos fiamos de usted.", Tone.HOSTILE))
         }
 
+        val toxicPatience = if (player.environment == Environment.TOXIC) -10 else if (player.environment == Environment.PROFESSIONAL) 5 else 0
         return NegotiationState(
             id = id, kind = kind, playerId = player.id, clubId = club.id, sellingClubId = sellingClub?.id,
-            limits = limits, clubOffer = opening, lastDemand = null, patience = patience, round = 0,
+            limits = limits, clubOffer = opening, lastDemand = null, patience = (patience + toxicPatience).coerceIn(20, 100), round = 0,
             status = if (club.vetoesAgent) NegotiationStatus.BROKEN_OFF else NegotiationStatus.OPEN,
             messages = if (club.vetoesAgent) intro + ChatMessage(Sender.DIRECTOR, "Este club tiene vetada su agencia. No hay nada que hablar.", Tone.HOSTILE) else intro,
-            sellerAsk = sellerAsk, buyerMaxFee = buyerMax, need = need,
+            sellerAsk = sellerAsk, buyerMaxFee = buyerMax, need = need, directorStyle = club.directorStyle,
         )
     }
 
     fun clubNeed(player: Player, club: Club): Double {
         val diff = player.ca - club.squadQuality
-        val base = 1.0 + diff / 60.0
-        return base.coerceIn(0.6, 1.4)
+        val form = (player.form - 60) / 200.0
+        return (1.0 + diff / 60.0 + form).coerceIn(0.6, 1.4)
     }
 
     fun computeLimits(player: Player, club: Club, kind: NegotiationKind, agency: Agency, need: Double): ClubLimits {
         val fair = Valuation.fairSalary(player.ca, club.tier).toDouble()
+        val agent = agency.agent
         val relation = 1.0 + club.agentRelation / 400.0
         val reputation = 1.0 + agency.reputation / 400.0
-        val brand = 1.0 + (player.marketability - 10) / 60.0
+        val brand = 1.0 + (player.charisma - 50) / 300.0
         val deadline = if (agency.isDeadlineDay) 1.15 else 1.0
-        var maxSalary = fair * need * relation * reputation * brand * deadline * rng.range(0.95, 1.2)
+        val skill = 1.0 + (agent.negotiation - 5) / 100.0
+        val env = 1.0 + player.environment.negotiation * 0.03
+        var maxSalary = fair * need * relation * reputation * brand * deadline * skill * env * rng.range(0.95, 1.2)
         if (kind == NegotiationKind.RENEWAL) maxSalary = max(maxSalary, player.salary * 1.08)
         maxSalary = min(maxSalary, club.wageBudget * 0.35)
-        maxSalary = max(maxSalary, player.salary * 0.9) // nunca menos de lo que cobra, salvo budget
+        maxSalary = max(maxSalary, player.salary * 0.9)
 
         val (minY, maxY) = when {
             player.age <= 23 -> 3 to 5
@@ -95,12 +119,14 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
             else -> 1 to 2
         }
         val value = player.marketValue.toDouble()
-        val clauseMult = when (club.tier) { 1 -> 3.0; 2 -> 2.2; 3 -> 1.8; else -> 1.5 }
+        val clauseMult = when (club.tier) { 1 -> 3.0; 2 -> 2.2; 3 -> 1.8; else -> 1.5 } * (1.0 - agent.background.legal * 0.5)
         val maxHidden = if (club.prestige < 55) maxSalary * rng.range(0.0, 0.12) else 0.0
+        // Libre: sin traspaso, el club puede pagar una prima de fichaje mucho mayor (efecto Bosman)
+        val bonusMult = if (kind == NegotiationKind.FREE_AGENT) 1.2 else 0.3
         return ClubLimits(
             maxSalary = maxSalary.roundToLong(),
             minYears = minY, maxYears = maxY,
-            maxSigningBonus = (maxSalary * 0.3 * need).roundToLong(),
+            maxSigningBonus = (maxSalary * bonusMult * need).roundToLong(),
             maxPerformanceBonus = (maxSalary * 0.25).roundToLong(),
             minReleaseClause = (value * clauseMult / need).roundToLong().coerceAtLeast(100_000),
             maxSellOnPct = if (player.age <= 21) 15 else if (player.age <= 25) 8 else 3,
@@ -109,7 +135,7 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
         )
     }
 
-    private fun openingOffer(player: Player, club: Club, kind: NegotiationKind, l: ClubLimits): Terms {
+    private fun openingOffer(player: Player, kind: NegotiationKind, l: ClubLimits): Terms {
         val salary = when (kind) {
             NegotiationKind.RENEWAL -> max(player.salary + player.salary / 50, (l.maxSalary * 0.7).roundToLong())
             else -> (l.maxSalary * rng.range(0.6, 0.75)).roundToLong()
@@ -119,6 +145,7 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
             years = (l.minYears + l.maxYears + 1) / 2,
             signingBonus = (l.maxSigningBonus * 0.3).roundToLong(),
             performanceBonus = (l.maxPerformanceBonus * 0.4).roundToLong(),
+            bonusProbability = 50,
             releaseClause = (l.minReleaseClause * 1.6).roundToLong(),
             sellOnPct = 0,
             agentFeePct = (l.maxAgentFeePct - 3).coerceAtLeast(3),
@@ -126,14 +153,14 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
         )
     }
 
-    // ---------------------------------------------------------------- evaluación
+    // ================================================================= evaluación
 
-    /** Coste total del paquete para el club (euros equivalentes). */
+    /** Coste total del paquete para el club (euros equivalentes). Las primas cuentan por su valor esperado. */
     fun packageCost(t: Terms, valueRef: Long): Double {
         val salaryTotal = t.salary.toDouble() * t.years
         return salaryTotal +
             t.signingBonus +
-            t.performanceBonus * t.years * 0.5 +
+            t.performanceBonus * t.years * (t.bonusProbability / 100.0) +
             salaryTotal * t.agentFeePct / 100.0 +
             t.hiddenCommission * 1.3 +
             valueRef * t.sellOnPct / 100.0 * 0.5
@@ -143,12 +170,11 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
     fun budgetFor(l: ClubLimits, years: Int, valueRef: Long): Double = packageCost(
         Terms(
             salary = l.maxSalary, years = years, signingBonus = l.maxSigningBonus,
-            performanceBonus = l.maxPerformanceBonus, releaseClause = l.minReleaseClause,
+            performanceBonus = l.maxPerformanceBonus, bonusProbability = 50, releaseClause = l.minReleaseClause,
             sellOnPct = l.maxSellOnPct / 2, agentFeePct = l.maxAgentFeePct, hiddenCommission = l.maxHiddenCommission / 2,
         ), valueRef,
     )
 
-    /** Infracciones "duras": puntos que el club no puede aceptar aunque el total cuadre. */
     fun hardViolations(t: Terms, l: ClubLimits): List<String> = buildList {
         if (t.years < l.minYears) add("quiere al menos ${l.minYears} años")
         if (t.years > l.maxYears) add("no firma más de ${l.maxYears} años")
@@ -161,70 +187,122 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
         }
     }
 
-    /** Ratio demanda/presupuesto (1.0 = justo en el límite). */
     fun greedRatio(state: NegotiationState, t: Terms, valueRef: Long): Double {
         val clausePenalty = if (t.releaseClause < state.limits.minReleaseClause)
             (state.limits.minReleaseClause - t.releaseClause).toDouble() / state.limits.minReleaseClause * 0.15 else 0.0
         return packageCost(t, valueRef) / budgetFor(state.limits, t.years, valueRef) + clausePenalty
     }
 
-    // ---------------------------------------------------------------- turnos
+    /** Apalancamiento 0..100 del agente en esta mesa. */
+    fun leverage(state: NegotiationState, ctx: NegotiationContext): Int {
+        val p = ctx.player
+        val contract = if (state.kind == NegotiationKind.RENEWAL) (2 - p.contractYearsLeft).coerceAtLeast(0) * 12 else 0
+        val free = if (state.kind == NegotiationKind.FREE_AGENT) 8 else 0
+        val raw = 30 + (state.need - 1.0) * 60 + contract + free + (p.form - 50) / 5 + ctx.agency.reputation / 5 + state.leverageBonus -
+            (if (state.bluffCaught) 15 else 0) - (if (p.frozen) 20 else 0)
+        return raw.roundToInt().coerceIn(0, 100)
+    }
 
-    fun apply(state: NegotiationState, move: AgentMove, player: Player, agency: Agency): NegotiationState {
-        if (!state.isOpen) return state
-        return when (move) {
-            is AgentMove.Demand -> demand(state, move.terms.clamp(), player, agency)
-            AgentMove.AcceptOffer -> acceptOffer(state, player)
+    // ================================================================= turnos
+
+    fun apply(state0: NegotiationState, move: AgentMove, ctx: NegotiationContext): NegotiationState {
+        if (!state0.isLive) return state0
+        var state = applyPanic(state0, ctx)
+
+        if (state.status == NegotiationStatus.PLAYER_DECISION) {
+            return when (move) {
+                is AgentMove.Persuade -> persuade(state, move.argument, ctx)
+                AgentMove.WalkAway -> state.copy(
+                    status = NegotiationStatus.WALKED_AWAY,
+                    messages = state.messages + ChatMessage(Sender.AGENT, "Lo dejamos aquí. El jugador no está convencido.") +
+                        ChatMessage(Sender.DIRECTOR, "Una pena. Iremos a por nuestro plan B.", Tone.TENSE),
+                    clubRelationDelta = state.clubRelationDelta - 6,
+                )
+                else -> state.copy(messages = state.messages + ChatMessage(Sender.SYSTEM, "Primero tienes que convencer a tu cliente.", Tone.TENSE))
+            }
+        }
+
+        // Oferta relámpago: cualquier cosa que no sea aceptar hace que el club se retire
+        if (state.flashOffer && move !is AgentMove.AcceptOffer) {
+            val s = state.copy(
+                status = NegotiationStatus.BROKEN_OFF, flashOffer = false,
+                messages = state.messages + ChatMessage(Sender.DIRECTOR, "Le dije que era ahora o nunca. Hemos cerrado a nuestro plan B.", Tone.HOSTILE),
+                clubRelationDelta = state.clubRelationDelta - 4,
+            )
+            return s
+        }
+
+        state = when (move) {
+            is AgentMove.Demand -> demand(state, move.terms.clamp(), ctx)
+            AgentMove.AcceptOffer -> acceptOffer(state.copy(flashOffer = false), ctx)
             AgentMove.WalkAway -> state.copy(
                 status = NegotiationStatus.WALKED_AWAY,
                 messages = state.messages + ChatMessage(Sender.AGENT, "Gracias por su tiempo. Escucharemos otras opciones.") +
                     ChatMessage(Sender.DIRECTOR, "Usted sabrá. La puerta no estará abierta siempre.", Tone.TENSE),
                 clubRelationDelta = state.clubRelationDelta - 3,
             )
-            is AgentMove.Tactic -> tactic(state, move.tactic, player, agency)
+            is AgentMove.Tactic -> tactic(state, move.tactic, ctx)
+            is AgentMove.Persuade -> state
         }
+        return state
     }
 
-    private fun acceptOffer(state: NegotiationState, player: Player): NegotiationState {
+    /** Deadline Day a partir de las 18:00: los clubes con urgencias suben 20–40%, pero los nervios aceleran la tensión. */
+    private fun applyPanic(s: NegotiationState, ctx: NegotiationContext): NegotiationState {
+        val a = ctx.agency
+        if (!a.isDeadlineDay || a.hour < 18 || s.panicApplied || !s.isOpen || s.need < 0.95) return s
+        val f = rng.range(1.2, 1.4)
+        return s.copy(
+            panicApplied = true, limits = s.limits.scaled(f), buyerMaxFee = (s.buyerMaxFee * f).roundToLong(),
+            patience = (s.patience - 5).coerceAtLeast(5),
+            messages = s.messages + ChatMessage(Sender.SYSTEM, "Pánico de última hora: ${ctx.club.name} está dispuesto a pagar mucho más (+${((f - 1) * 100).roundToInt()}%).", Tone.TENSE),
+        )
+    }
+
+    private fun acceptOffer(state: NegotiationState, ctx: NegotiationContext): NegotiationState {
         if (!state.feeFeasible) {
             return state.copy(
                 messages = state.messages + ChatMessage(Sender.AGENT, "Aceptamos sus condiciones.") +
                     ChatMessage(Sender.DIRECTOR, "Con el jugador estamos de acuerdo, pero su club pide demasiado. Sin acuerdo entre clubes no hay operación.", Tone.TENSE),
             )
         }
-        val happiness = playerSatisfaction(player, state.clubOffer)
-        return state.copy(
-            status = NegotiationStatus.AGREED,
+        val s = state.copy(
             messages = state.messages + ChatMessage(Sender.AGENT, "Tenemos un acuerdo.") +
-                ChatMessage(Sender.DIRECTOR, "Perfecto. Preparamos los papeles. Bienvenido.", Tone.POSITIVE),
+                ChatMessage(Sender.DIRECTOR, "Perfecto. Preparamos los papeles.", Tone.POSITIVE),
             clubRelationDelta = state.clubRelationDelta + 4,
-            playerMoraleDelta = state.playerMoraleDelta + happiness,
+            favorsDirectorDelta = state.favorsDirectorDelta + if (state.clubOffer.agentFeePct <= 4) 1 else 0,
+            moralityDelta = state.moralityDelta + moralityOf(state.clubOffer),
         )
+        return clubSaidYes(s, state.clubOffer, ctx)
     }
 
-    private fun demand(state: NegotiationState, t: Terms, player: Player, agency: Agency): NegotiationState {
-        val valueRef = player.marketValue
+    private fun demand(state: NegotiationState, t: Terms, ctx: NegotiationContext): NegotiationState {
+        val valueRef = ctx.player.marketValue
         val ratio = greedRatio(state, t, valueRef)
         val hard = hardViolations(t, state.limits)
         val agentMsg = ChatMessage(Sender.AGENT, "Nuestra propuesta: ${describe(t)}")
         val round = state.round + 1
 
         if (ratio <= 1.0 && hard.isEmpty() && state.feeFeasible) {
-            val happiness = playerSatisfaction(player, t)
-            return state.copy(
-                round = round, lastDemand = t, clubOffer = t, status = NegotiationStatus.AGREED,
+            val s = state.copy(
+                round = round, lastDemand = t, clubOffer = t,
                 messages = state.messages + agentMsg + ChatMessage(Sender.DIRECTOR, acceptLine(ratio), Tone.POSITIVE),
                 clubRelationDelta = state.clubRelationDelta + if (ratio < 0.8) 6 else 2,
                 reputationDelta = state.reputationDelta + if (ratio > 0.95) 1 else 0,
-                playerMoraleDelta = state.playerMoraleDelta + happiness,
+                favorsDirectorDelta = state.favorsDirectorDelta + if (t.agentFeePct <= 4) 1 else 0,
+                moralityDelta = state.moralityDelta + moralityOf(t),
             )
+            return clubSaidYes(s, t, ctx)
         }
 
-        // Pérdida de paciencia: base por ronda + codicia + puntos duros. Abogados y deadline la suavizan.
+        val lev = leverage(state, ctx)
         val greed = (ratio - 1.0).coerceAtLeast(0.0)
         var loss = 6.0 + greed * 45.0 + hard.size * 6.0 + round * 1.5
-        loss *= (1.0 - agency.lawyers * 0.08).coerceAtLeast(0.6)
-        if (agency.isDeadlineDay) loss *= 0.75
+        loss *= state.directorStyle.patienceLoss
+        loss *= (1.3 - lev / 100.0).coerceIn(0.5, 1.3)
+        loss *= (1.0 - ctx.agency.lawyers * 0.08).coerceAtLeast(0.6)
+        if (ctx.agency.isDeadlineDay) loss *= if (ctx.agency.hour >= 18) 0.9 else 0.75
+        if (state.bluffCaught) loss *= 1.2
         val patience = (state.patience - loss.roundToInt()).coerceAtLeast(0)
 
         if (patience <= 0) {
@@ -233,10 +311,11 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
                 messages = state.messages + agentMsg + ChatMessage(Sender.DIRECTOR, "Se acabó. Nos está faltando al respeto. Damos por rotas las negociaciones.", Tone.HOSTILE),
                 clubRelationDelta = state.clubRelationDelta - 12,
                 reputationDelta = state.reputationDelta - 1,
+                moralityDelta = state.moralityDelta - 2,
             )
         }
 
-        val counter = counterOffer(state, t, round, agency)
+        val counter = counterOffer(state, t, round, ctx, lev)
         val reply = buildString {
             append(
                 when {
@@ -255,24 +334,27 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
             patience < 50 || greed > 0.4 -> Tone.TENSE
             else -> Tone.NEUTRAL
         }
-        return state.copy(
+        val s = state.copy(
             round = round, lastDemand = t, clubOffer = counter, patience = patience,
             messages = state.messages + agentMsg + ChatMessage(Sender.DIRECTOR, reply, tone),
         )
+        return clubAiTurn(s, greed, ctx)
     }
 
     /** El club se acerca a la demanda sin superar nunca sus límites. */
-    fun counterOffer(state: NegotiationState, t: Terms, round: Int, agency: Agency): Terms {
+    fun counterOffer(state: NegotiationState, t: Terms, round: Int, ctx: NegotiationContext, leverage: Int = 30): Terms {
         val l = state.limits
         val o = state.clubOffer
-        var c = (0.3 + round * 0.07).coerceAtMost(0.75)
-        if (agency.isDeadlineDay) c += 0.15
+        var c = (0.3 + round * 0.07).coerceAtMost(0.75) * state.directorStyle.concession + leverage / 400.0
+        if (ctx.agency.isDeadlineDay) c += 0.15
+        c = c.coerceIn(0.1, 0.95)
         fun toward(from: Long, to: Long, cap: Long): Long = min(cap, from + ((to - from) * c).roundToLong()).coerceAtLeast(min(from, cap))
         return Terms(
             salary = toward(o.salary, t.salary, l.maxSalary),
             years = t.years.coerceIn(l.minYears, l.maxYears),
             signingBonus = toward(o.signingBonus, t.signingBonus, l.maxSigningBonus),
             performanceBonus = toward(o.performanceBonus, t.performanceBonus, l.maxPerformanceBonus),
+            bonusProbability = (o.bonusProbability + ((t.bonusProbability - o.bonusProbability) * c).roundToInt()).coerceIn(1, 95),
             releaseClause = max(l.minReleaseClause, o.releaseClause - ((o.releaseClause - t.releaseClause).coerceAtLeast(0) * c).roundToLong()),
             sellOnPct = min(l.maxSellOnPct, o.sellOnPct + ((t.sellOnPct - o.sellOnPct).coerceAtLeast(0) * c).roundToInt()),
             agentFeePct = min(l.maxAgentFeePct, o.agentFeePct + ((t.agentFeePct - o.agentFeePct).coerceAtLeast(0) * c).roundToInt()),
@@ -280,62 +362,306 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
         )
     }
 
-    // ---------------------------------------------------------------- tácticas de presión
+    // ================================================================= IA del director deportivo
 
-    fun tacticAvailable(state: NegotiationState, tactic: PressureTactic, player: Player, agency: Agency): Boolean {
-        if (!state.isOpen || tactic in state.tacticsUsed) return false
+    private fun clubAiTurn(s: NegotiationState, greed: Double, ctx: NegotiationContext): NegotiationState {
+        if (!s.isOpen) return s
+        val style = s.directorStyle
+        val chance = style.aggression * (if (greed > 0.2) 1.5 else 1.0) * (if (s.round >= 2) 1.2 else 0.6)
+        if (rng.nextDouble() > chance) return s
+        val p = ctx.player
+        val options = buildList {
+            if (s.kind == NegotiationKind.RENEWAL && p.contractYearsLeft <= 1 && s.round >= 2) add(ClubTactic.BENCH_THREAT)
+            if (greed > 0.35 || s.tacticsUsed.size >= 2) add(ClubTactic.SMEAR_CAMPAIGN)
+            if (s.round >= 2 && s.patience < 60) add(ClubTactic.FLASH_OFFER)
+            add(ClubTactic.TRAP_BONUS)
+        }.filter { it !in s.clubTacticsUsed }
+        if (options.isEmpty()) return s
+        val tactic = options[rng.nextInt(options.size)]
+        val used = s.clubTacticsUsed + tactic
         return when (tactic) {
-            PressureTactic.LEAK_FAKE_INTEREST -> true
-            PressureTactic.THREATEN_FREE_EXIT -> state.kind == NegotiationKind.RENEWAL && player.contractYearsLeft <= 1
-            PressureTactic.FORCE_TRANSFER_REQUEST -> state.kind == NegotiationKind.TRANSFER && state.sellingClubId != null
-            PressureTactic.DEADLINE_ULTIMATUM -> agency.phase.isWindow && agency.dayOrWeek >= 12
+            ClubTactic.BENCH_THREAT -> s.copy(
+                clubTacticsUsed = used, benchThreat = true,
+                messages = s.messages + ChatMessage(
+                    Sender.DIRECTOR,
+                    "Se lo digo claro: si ${p.firstName} no renueva, no vuelve a jugar un minuto. Se pasará el año en la grada.",
+                    Tone.HOSTILE,
+                ),
+            )
+            ClubTactic.SMEAR_CAMPAIGN -> s.copy(
+                clubTacticsUsed = used,
+                reputationDelta = s.reputationDelta - 2, playerCharismaDelta = s.playerCharismaDelta - 4,
+                satisfactionDelta = s.satisfactionDelta - 3,
+                messages = s.messages + ChatMessage(
+                    Sender.PRESS,
+                    "Fuentes del club: \"${p.lastName} y su agente son unos peseteros; solo piensan en el dinero\".",
+                    Tone.HOSTILE,
+                ),
+            )
+            ClubTactic.FLASH_OFFER -> {
+                val l = s.limits
+                val sweet = s.clubOffer.copy(
+                    salary = max(s.clubOffer.salary, (l.maxSalary * 0.92).roundToLong()),
+                    signingBonus = max(s.clubOffer.signingBonus, (l.maxSigningBonus * 0.6).roundToLong()),
+                )
+                s.copy(
+                    clubTacticsUsed = used, flashOffer = true, clubOffer = sweet,
+                    messages = s.messages + ChatMessage(
+                        Sender.DIRECTOR,
+                        "Última oferta, y caduca en este turno: ${describe(sweet)}. Tómelo o déjelo: tenemos un plan B esperando.",
+                        Tone.TENSE,
+                    ),
+                )
+            }
+            ClubTactic.TRAP_BONUS -> {
+                val o = s.clubOffer
+                val cut = (o.salary * 0.1).roundToLong()
+                val trap = o.copy(
+                    salary = o.salary - cut,
+                    performanceBonus = min(s.limits.maxPerformanceBonus * 4, o.performanceBonus + cut * 4),
+                    bonusProbability = rng.nextInt(4, 15),
+                )
+                val seesTrap = ctx.agency.lawyers > 0 || ctx.agency.agent.negotiation >= 10 || ctx.agency.agent.background == Background.LAWYER
+                s.copy(
+                    clubTacticsUsed = used, clubOffer = trap,
+                    messages = s.messages + ChatMessage(
+                        Sender.DIRECTOR,
+                        "Hemos reestructurado: menos fijo pero primas muy generosas (${money(trap.performanceBonus)}/año) por objetivos. ¡Puede ganar más que nadie!",
+                        Tone.NEUTRAL,
+                    ) + if (seesTrap) listOf(
+                        ChatMessage(Sender.SYSTEM, "⚠ Tu abogado avisa: variables trampa. Probabilidad real de cobrarlas: ${trap.bonusProbability}%.", Tone.TENSE)
+                    ) else emptyList(),
+                )
+            }
         }
     }
 
-    private fun tactic(state: NegotiationState, tactic: PressureTactic, player: Player, agency: Agency): NegotiationState {
-        if (!tacticAvailable(state, tactic, player, agency)) {
+    // ================================================================= el club dice sí → decide el jugador → firma
+
+    private fun clubSaidYes(s: NegotiationState, t: Terms, ctx: NegotiationContext): NegotiationState {
+        if (s.kind == NegotiationKind.RENEWAL) return sign(s.copy(clubOffer = t), ctx)
+        val appeal = PlayerDecision.appeal(ctx.player, ctx.club, t, ctx.currentClub)
+        if (appeal >= 0.5) return sign(s.copy(clubOffer = t, satisfactionDelta = s.satisfactionDelta + 4), ctx)
+        val doubt = when {
+            ctx.player.personality == Personality.HOMEBODY && ctx.club.country != ctx.player.country -> "¿Irme de mi país? No sé si mi familia lo aguantaría…"
+            ctx.player.personality == Personality.AMBITIOUS -> "¿Ese club? Yo quiero dar un salto, no un paso lateral."
+            ctx.player.personality == Personality.MERCENARY -> "¿Eso es todo lo que pagan? Esperaba mucho más."
+            ctx.player.personality == Personality.ANXIOUS -> "Me da miedo la presión de ese vestuario…"
+            ctx.player.personality == Personality.LOYAL -> "Este es mi club de toda la vida. No me veo con otra camiseta."
+            else -> "No lo veo claro. ¿De verdad es lo mejor para mí?"
+        }
+        return s.copy(
+            clubOffer = t, status = NegotiationStatus.PLAYER_DECISION,
+            messages = s.messages + ChatMessage(Sender.PLAYER, doubt, Tone.TENSE) +
+                ChatMessage(Sender.SYSTEM, "El club ha dicho sí. Ahora tienes que convencer a ${ctx.player.firstName}. Elige un argumento.", Tone.NEUTRAL),
+        )
+    }
+
+    fun persuasionChance(s: NegotiationState, arg: PlayerArgument, ctx: NegotiationContext): Double {
+        val appeal = PlayerDecision.appeal(ctx.player, ctx.club, s.clubOffer, ctx.currentClub)
+        return PlayerDecision.chanceFrom(appeal, arg, ctx.player, ctx.club, ctx.currentClub, ctx.agency.agent)
+    }
+
+    private fun persuade(s: NegotiationState, arg: PlayerArgument, ctx: NegotiationContext): NegotiationState {
+        val appeal = PlayerDecision.appeal(ctx.player, ctx.club, s.clubOffer, ctx.currentClub)
+        val chance = persuasionChance(s, arg, ctx)
+        val pitch = ChatMessage(Sender.AGENT, arg.pitch)
+        return if (rng.nextDouble() < chance) {
+            sign(
+                s.copy(
+                    messages = s.messages + pitch + ChatMessage(Sender.PLAYER, "Vale… confío en ti. Firmo.", Tone.POSITIVE),
+                    satisfactionDelta = s.satisfactionDelta + PlayerDecision.satisfactionAfter(arg, appeal),
+                    moralityDelta = s.moralityDelta + if (arg == PlayerArgument.MONEY && appeal < 0.4) -3 else 0,
+                ),
+                ctx,
+            )
+        } else {
+            s.copy(
+                status = NegotiationStatus.BROKEN_OFF,
+                messages = s.messages + pitch + ChatMessage(Sender.PLAYER, "No. No voy a ir ahí. Búscame otra cosa.", Tone.HOSTILE) +
+                    ChatMessage(Sender.DIRECTOR, "Si su propio jugador no quiere venir, ¿para qué nos hace perder el tiempo?", Tone.HOSTILE),
+                satisfactionDelta = s.satisfactionDelta - 10, clubRelationDelta = s.clubRelationDelta - 8,
+            )
+        }
+    }
+
+    /** Firma: aquí entran el fax del Deadline Day y los cisnes negros (médico, Fair Play Financiero). */
+    private fun sign(s: NegotiationState, ctx: NegotiationContext): NegotiationState {
+        val a = ctx.agency
+        if (s.kind != NegotiationKind.RENEWAL) {
+            if (a.isDeadlineDay && a.hour >= 23 && rng.nextDouble() < 0.15) {
+                return s.copy(
+                    status = NegotiationStatus.COLLAPSED, collapseReason = "FAX",
+                    messages = s.messages + ChatMessage(Sender.SYSTEM, "23:59. El fax no llega a tiempo a la federación. La operación se cae.", Tone.HOSTILE),
+                    playerMoraleDelta = s.playerMoraleDelta - 20, satisfactionDelta = s.satisfactionDelta - 10,
+                )
+            }
+            val glass = ctx.player.trait == HiddenTrait.GLASS
+            if (rng.nextDouble() < (if (glass) 0.12 else 0.02) + if (ctx.player.injuredWeeks > 0) 0.25 else 0.0) {
+                return s.copy(
+                    status = NegotiationStatus.COLLAPSED, collapseReason = "MEDICAL",
+                    messages = s.messages + ChatMessage(Sender.SYSTEM, "Cisne negro: el reconocimiento médico detecta una lesión grave. ${ctx.club.name} se echa atrás.", Tone.HOSTILE),
+                    playerMoraleDelta = s.playerMoraleDelta - 15,
+                )
+            }
+            if (ctx.club.tier == 1 && s.agreedFee > ctx.club.transferBudget * 0.8 && rng.nextDouble() < 0.25) {
+                return s.copy(
+                    status = NegotiationStatus.COLLAPSED, collapseReason = "FFP",
+                    messages = s.messages + ChatMessage(Sender.SYSTEM, "Cisne negro: la liga bloquea la inscripción por Fair Play Financiero.", Tone.HOSTILE),
+                    playerMoraleDelta = s.playerMoraleDelta - 12,
+                )
+            }
+        }
+        return s.copy(
+            status = NegotiationStatus.AGREED,
+            playerMoraleDelta = s.playerMoraleDelta + playerSatisfaction(ctx.player, s.clubOffer),
+        )
+    }
+
+    // ================================================================= tácticas del agente
+
+    fun tacticAvailable(state: NegotiationState, tactic: PressureTactic, ctx: NegotiationContext): Boolean {
+        if (!state.isOpen || tactic in state.tacticsUsed) return false
+        val p = ctx.player
+        val a = ctx.agency
+        return when (tactic) {
+            PressureTactic.LEAK_FAKE_INTEREST -> true
+            PressureTactic.THREATEN_FREE_EXIT -> state.kind == NegotiationKind.RENEWAL && p.contractYearsLeft <= 1
+            PressureTactic.FORCE_TRANSFER_REQUEST -> state.kind == NegotiationKind.TRANSFER && state.sellingClubId != null
+            PressureTactic.PACKAGE_DEAL -> state.kind != NegotiationKind.RENEWAL && ctx.packageCandidate != null
+            PressureTactic.STRATEGIC_CLAUSE -> true
+            PressureTactic.DEADLINE_ULTIMATUM -> a.phase.isWindow && a.dayOrWeek >= 12
+            PressureTactic.CALL_FAVOR -> a.favorsDirector > 0
+            PressureTactic.VIP_BOX -> a.vipBox
+        }
+    }
+
+    /** Probabilidad de éxito mostrada en la UI (cuando aplica). */
+    fun tacticChance(state: NegotiationState, tactic: PressureTactic, ctx: NegotiationContext): Double? {
+        val p = ctx.player
+        val a = ctx.agency
+        return when (tactic) {
+            PressureTactic.LEAK_FAKE_INTEREST -> (0.25 + a.reputation / 200.0 + p.charisma / 250.0 + (a.agent.negotiation - 5) / 60.0 +
+                (p.form - 50) / 200.0 - state.directorStyle.bluffDetection * 0.5 +
+                (if (p.environment == Environment.TOXIC) -0.1 else 0.0) + (if (a.favorsPress > 0) 0.1 else 0.0)).coerceIn(0.05, 0.9)
+            PressureTactic.THREATEN_FREE_EXIT -> (0.55 + leverage(state, ctx) / 200.0 - (if (state.directorStyle == DirectorStyle.HARDLINER) 0.2 else 0.0) -
+                (if (p.personality == Personality.LOYAL) 0.3 else 0.0)).coerceIn(0.05, 0.95)
+            PressureTactic.FORCE_TRANSFER_REQUEST -> rebellionWillingness(p)
+            PressureTactic.PACKAGE_DEAL -> (0.3 + (state.need - 1.0) * 1.5 + ctx.club.agentRelation / 200.0).coerceIn(0.05, 0.9)
+            PressureTactic.DEADLINE_ULTIMATUM -> if (state.need >= 1.05) 0.85 else if (a.isDeadlineDay) 0.6 else 0.3
+            else -> null
+        }
+    }
+
+    fun rebellionWillingness(p: Player): Double {
+        val pers = when (p.personality) {
+            Personality.MERCENARY, Personality.AMBITIOUS, Personality.VOLATILE, Personality.REBEL -> 0.3
+            Personality.LOYAL, Personality.MODEL_PRO, Personality.SHY, Personality.ANXIOUS -> -0.4
+            Personality.INFLUENCEABLE -> if (p.environment == Environment.TOXIC) 0.3 else 0.0
+            else -> 0.0
+        }
+        val env = if (p.environment == Environment.TOXIC) 0.2 else if (p.environment == Environment.FAMILY) -0.1 else 0.0
+        return (0.5 + (p.ambition - 10) / 20.0 - p.professionalism / 40.0 + pers + env + (p.agentSatisfaction - 50) / 200.0).coerceIn(0.05, 0.95)
+    }
+
+    private fun tactic(state: NegotiationState, tactic: PressureTactic, ctx: NegotiationContext): NegotiationState {
+        if (!tacticAvailable(state, tactic, ctx)) {
             return state.copy(messages = state.messages + ChatMessage(Sender.SYSTEM, "No puedes usar \"${tactic.display}\" ahora.", Tone.TENSE))
         }
+        val p = ctx.player
         val used = state.tacticsUsed + tactic
+        val chance = tacticChance(state, tactic, ctx) ?: 1.0
+        val ok = rng.nextDouble() < chance
         return when (tactic) {
-            PressureTactic.LEAK_FAKE_INTEREST -> {
-                val chance = 0.3 + agency.reputation / 200.0 + player.marketability / 50.0 + player.ca / 600.0
-                if (rng.nextDouble() < chance.coerceAtMost(0.85)) state.copy(
-                    tacticsUsed = used, limits = state.limits.scaled(1.12), patience = (state.patience - 8).coerceAtLeast(1),
-                    buyerMaxFee = (state.buyerMaxFee * 1.1).roundToLong(),
+            PressureTactic.LEAK_FAKE_INTEREST -> if (ok) state.copy(
+                tacticsUsed = used, limits = state.limits.scaled(1.12), patience = (state.patience - 8).coerceAtLeast(1),
+                buyerMaxFee = (state.buyerMaxFee * 1.1).roundToLong(), leverageBonus = state.leverageBonus + 15,
+                favorsPressDelta = state.favorsPressDelta - if (ctx.agency.favorsPress > 0) 1 else 0,
+                moralityDelta = state.moralityDelta - 3,
+                messages = state.messages +
+                    ChatMessage(Sender.PRESS, "ÚLTIMA HORA: un gigante europeo pregunta por ${p.fullName}.", Tone.POSITIVE) +
+                    ChatMessage(Sender.DIRECTOR, "He visto la prensa. No queremos perderlo… podemos hacer un esfuerzo.", Tone.TENSE),
+                clubRelationDelta = state.clubRelationDelta - 3,
+            ) else state.copy(
+                tacticsUsed = used, patience = (state.patience - 25).coerceAtLeast(0), bluffCaught = true,
+                messages = state.messages +
+                    ChatMessage(Sender.PRESS, "El supuesto club interesado desmiente cualquier contacto por ${p.fullName}.", Tone.HOSTILE) +
+                    ChatMessage(Sender.DIRECTOR, "¿De verdad pensaba que íbamos a creernos eso? Me decepciona.", Tone.HOSTILE),
+                clubRelationDelta = state.clubRelationDelta - 12, reputationDelta = state.reputationDelta - 2,
+                moralityDelta = state.moralityDelta - 6,
+            ).breakIfExhausted()
+
+            PressureTactic.THREATEN_FREE_EXIT -> if (ok) state.copy(
+                tacticsUsed = used, limits = state.limits.scaled(1.2), patience = (state.patience - 15).coerceAtLeast(1),
+                leverageBonus = state.leverageBonus + 20, moralityDelta = state.moralityDelta - 5,
+                messages = state.messages +
+                    ChatMessage(Sender.AGENT, "Si no hay un esfuerzo real, ${p.firstName} se irá libre en junio y cobrará la prima de fichaje en otro sitio.", Tone.TENSE) +
+                    ChatMessage(Sender.DIRECTOR, "Eso es un chantaje… pero no podemos perderlo a coste cero.", Tone.TENSE),
+                clubRelationDelta = state.clubRelationDelta - 15,
+                playerMoraleDelta = state.playerMoraleDelta - if (p.personality == Personality.LOYAL) 6 else 0,
+            ) else state.copy(
+                tacticsUsed = used, patience = (state.patience - 20).coerceAtLeast(0), benchThreat = true,
+                clubTacticsUsed = state.clubTacticsUsed + ClubTactic.BENCH_THREAT,
+                messages = state.messages +
+                    ChatMessage(Sender.AGENT, "Si no hay un esfuerzo real, ${p.firstName} se irá libre en junio.", Tone.TENSE) +
+                    ChatMessage(Sender.DIRECTOR, "¿Libre? Perfecto. Hasta junio se sentará en la grada. A ver cuánto vale entonces.", Tone.HOSTILE),
+                clubRelationDelta = state.clubRelationDelta - 15, moralityDelta = state.moralityDelta - 5,
+            ).breakIfExhausted()
+
+            PressureTactic.FORCE_TRANSFER_REQUEST -> if (ok) {
+                val f = rng.range(0.65, 0.8)
+                state.copy(
+                    tacticsUsed = used, sellerAsk = (state.sellerAsk * f).roundToLong(),
                     messages = state.messages +
-                        ChatMessage(Sender.PRESS, "ÚLTIMA HORA: Un gigante europeo pregunta por ${player.fullName}.", Tone.POSITIVE) +
-                        ChatMessage(Sender.DIRECTOR, "He visto la prensa. No queremos perderlo... podemos hacer un esfuerzo.", Tone.TENSE),
-                    clubRelationDelta = state.clubRelationDelta - 3,
+                        ChatMessage(Sender.PLAYER, "He pedido el transfer. No volveré a entrenar hasta que me dejen salir.", Tone.TENSE) +
+                        ChatMessage(Sender.PRESS, "${p.fullName} se declara en rebeldía y exige su salida.", Tone.HOSTILE) +
+                        ChatMessage(Sender.SYSTEM, "El club vendedor rebaja su precio a ${money((state.sellerAsk * f).roundToLong())}.", Tone.NEUTRAL),
+                    sellerRelationDelta = state.sellerRelationDelta - 25, playerCoachDelta = state.playerCoachDelta - 35,
+                    reputationDelta = state.reputationDelta - 1, moralityDelta = state.moralityDelta - 8,
+                    playerCharismaDelta = state.playerCharismaDelta + if (p.personality == Personality.REBEL) 3 else -5,
+                    playerMoraleDelta = state.playerMoraleDelta - if (p.professionalism > 14) 8 else 0,
+                )
+            } else state.copy(
+                tacticsUsed = used, satisfactionDelta = state.satisfactionDelta - 10,
+                messages = state.messages + ChatMessage(Sender.PLAYER, "¿Que deje de entrenar? Ni hablar. Yo no hago esas cosas.", Tone.HOSTILE),
+            )
+
+            PressureTactic.PACKAGE_DEAL -> {
+                val kid = ctx.packageCandidate!!
+                if (ok) state.copy(
+                    tacticsUsed = used, packagePlayerId = kid.id, limits = state.limits.scaled(1.08), leverageBonus = state.leverageBonus + 8,
+                    messages = state.messages +
+                        ChatMessage(Sender.AGENT, "Le cierro a ${p.lastName}, pero en el paquete va ${kid.fullName}, uno de mis juveniles.") +
+                        ChatMessage(Sender.DIRECTOR, "Hecho. Si es la condición para tener a ${p.lastName}, el chaval viene también.", Tone.POSITIVE),
                 ) else state.copy(
-                    tacticsUsed = used, patience = (state.patience - 25).coerceAtLeast(0),
+                    tacticsUsed = used, patience = (state.patience - 12).coerceAtLeast(0),
                     messages = state.messages +
-                        ChatMessage(Sender.PRESS, "Fuentes del supuesto club interesado desmienten cualquier contacto por ${player.fullName}.", Tone.HOSTILE) +
-                        ChatMessage(Sender.DIRECTOR, "¿De verdad pensaba que íbamos a creernos eso? Me decepciona.", Tone.HOSTILE),
-                    clubRelationDelta = state.clubRelationDelta - 12, reputationDelta = state.reputationDelta - 2,
+                        ChatMessage(Sender.AGENT, "Le cierro a ${p.lastName}, pero en el paquete va ${kid.fullName}.") +
+                        ChatMessage(Sender.DIRECTOR, "No somos una guardería. Hablemos solo de ${p.lastName}.", Tone.TENSE),
                 ).breakIfExhausted()
             }
-            PressureTactic.THREATEN_FREE_EXIT -> state.copy(
-                tacticsUsed = used, limits = state.limits.scaled(1.2), patience = (state.patience - 15).coerceAtLeast(1),
-                messages = state.messages +
-                    ChatMessage(Sender.AGENT, "Si no hay un esfuerzo real, ${player.firstName} se marchará gratis el 30 de junio.", Tone.TENSE) +
-                    ChatMessage(Sender.DIRECTOR, "Eso es un chantaje... pero no podemos permitirnos perderlo a coste cero.", Tone.TENSE),
-                clubRelationDelta = state.clubRelationDelta - 15,
-                playerMoraleDelta = state.playerMoraleDelta - if (player.loyalty > 14) 6 else 0,
-            )
-            PressureTactic.FORCE_TRANSFER_REQUEST -> state.copy(
-                tacticsUsed = used, sellerAsk = (state.sellerAsk * 0.72).roundToLong(),
-                messages = state.messages +
-                    ChatMessage(Sender.PLAYER, "He pedido el transfer. No volveré a entrenar hasta que me dejen salir.", Tone.TENSE) +
-                    ChatMessage(Sender.PRESS, "${player.fullName} se declara en rebeldía y exige su salida.", Tone.HOSTILE) +
-                    ChatMessage(Sender.SYSTEM, "El club vendedor rebaja su precio a ${money((state.sellerAsk * 0.72).roundToLong())}.", Tone.NEUTRAL),
-                sellerRelationDelta = state.sellerRelationDelta - 25, playerCoachDelta = state.playerCoachDelta - 35,
-                reputationDelta = state.reputationDelta - 1,
-                playerMoraleDelta = state.playerMoraleDelta - if (player.professionalism > 14) 8 else 0,
-            )
-            PressureTactic.DEADLINE_ULTIMATUM -> if (state.need >= 1.05 || agency.isDeadlineDay && rng.nextDouble() < 0.6) state.copy(
+
+            PressureTactic.STRATEGIC_CLAUSE -> {
+                val l = state.limits.copy(
+                    maxSalary = (state.limits.maxSalary * 0.88).roundToLong(),
+                    minReleaseClause = (state.limits.minReleaseClause * 0.45).roundToLong(),
+                )
+                val offer = state.clubOffer.copy(
+                    salary = min(state.clubOffer.salary, l.maxSalary),
+                    releaseClause = (l.minReleaseClause * 1.1).roundToLong(),
+                )
+                state.copy(
+                    tacticsUsed = used, limits = l, clubOffer = offer, strategicClause = true,
+                    patience = (state.patience + 5).coerceAtMost(100),
+                    messages = state.messages +
+                        ChatMessage(Sender.AGENT, "Rebajamos el fijo si la cláusula es asequible. Todos ganamos.") +
+                        ChatMessage(Sender.DIRECTOR, "Interesante… Le ofrezco ${describe(offer)}", Tone.POSITIVE),
+                )
+            }
+
+            PressureTactic.DEADLINE_ULTIMATUM -> if (ok) state.copy(
                 tacticsUsed = used, limits = state.limits.scaled(1.08), patience = (state.patience - 20).coerceAtLeast(1),
-                buyerMaxFee = (state.buyerMaxFee * 1.08).roundToLong(),
+                buyerMaxFee = (state.buyerMaxFee * 1.08).roundToLong(), leverageBonus = state.leverageBonus + 10,
                 messages = state.messages +
                     ChatMessage(Sender.AGENT, "O cerramos hoy, o mañana firma con otro.", Tone.TENSE) +
                     ChatMessage(Sender.DIRECTOR, "Está bien, está bien. Déjeme hablar con el presidente. Subimos.", Tone.TENSE),
@@ -347,6 +673,21 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
                     ChatMessage(Sender.DIRECTOR, "Pues que firme con otro. No nos dejamos presionar.", Tone.HOSTILE),
                 clubRelationDelta = state.clubRelationDelta - 8,
             ).breakIfExhausted()
+
+            PressureTactic.CALL_FAVOR -> state.copy(
+                tacticsUsed = used, patience = (state.patience + 25).coerceAtMost(100), favorsDirectorDelta = state.favorsDirectorDelta - 1,
+                clubRelationDelta = state.clubRelationDelta + 5,
+                messages = state.messages +
+                    ChatMessage(Sender.AGENT, "¿Te acuerdas de lo del verano pasado? Hoy te pido que me escuches.") +
+                    ChatMessage(Sender.DIRECTOR, "Te debo una, es verdad. Vamos a hacerlo fácil.", Tone.POSITIVE),
+            )
+
+            PressureTactic.VIP_BOX -> state.copy(
+                tacticsUsed = used, limits = state.limits.scaled(1.06), patience = (state.patience + 10).coerceAtMost(100),
+                messages = state.messages +
+                    ChatMessage(Sender.SYSTEM, "Cena en tu palco VIP con el presidente de ${ctx.club.name}.") +
+                    ChatMessage(Sender.DIRECTOR, "El presidente me ha pedido que hagamos un esfuerzo. Hablemos.", Tone.POSITIVE),
+            )
         }
     }
 
@@ -357,12 +698,15 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
             clubRelationDelta = clubRelationDelta - 8,
         ) else this
 
-    // ---------------------------------------------------------------- utilidades
+    // ================================================================= utilidades
 
-    /** Cambio de moral del jugador según lo bien que se le ha negociado. */
+    /** Pedir comisiones ocultas o abusivas te hace más "tiburón"; comisiones bajas, más "protector". */
+    fun moralityOf(t: Terms): Int =
+        (if (t.hiddenCommission > 0) -8 else 0) + (if (t.agentFeePct >= 10) -3 else 0) + (if (t.agentFeePct <= 4) 3 else 0)
+
     fun playerSatisfaction(player: Player, t: Terms): Int {
-        val expected = player.salary * (1.0 + player.ambition / 40.0)
-        val ratio = if (expected <= 0) 1.5 else t.salary / expected
+        val expected = player.salary * (1.0 + player.ambition / 40.0) * player.personality.salaryDemand
+        val ratio = if (expected <= 0) 1.5 else (t.salary + t.expectedBonus) / expected
         return when {
             ratio >= 1.4 -> 15
             ratio >= 1.1 -> 8
@@ -379,7 +723,7 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
     }
 
     private fun acceptLine(ratio: Double) = when {
-        ratio > 0.97 -> "Nos ha llevado al límite... pero aceptamos. Enhorabuena."
+        ratio > 0.97 -> "Nos ha llevado al límite… pero aceptamos."
         ratio > 0.85 -> "Es una propuesta razonable. Trato hecho."
         else -> "Aceptamos encantados. ¿Seguro que no quiere pedir más? (risas)"
     }

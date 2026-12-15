@@ -1,10 +1,23 @@
 package com.agentemanager.core.engine
 
+import com.agentemanager.core.model.DirectorStyle
+
 enum class NegotiationKind(val display: String) {
     TRANSFER("Traspaso"), RENEWAL("Renovación"), FREE_AGENT("Fichaje libre")
 }
 
-enum class NegotiationStatus { OPEN, AGREED, BROKEN_OFF, WALKED_AWAY }
+enum class NegotiationStatus(val display: String) {
+    OPEN("En curso"),
+    /** El club ha dicho sí: falta convencer a tu propio cliente */
+    PLAYER_DECISION("El jugador duda"),
+    AGREED("Acuerdo"),
+    BROKEN_OFF("Rota"),
+    WALKED_AWAY("Abandonada"),
+    /** Se cae después del acuerdo: fax, reconocimiento médico, Fair Play Financiero… */
+    COLLAPSED("Caída");
+
+    val isLive get() = this == OPEN || this == PLAYER_DECISION
+}
 
 enum class Sender { AGENT, DIRECTOR, SYSTEM, PRESS, PLAYER }
 
@@ -22,6 +35,8 @@ data class Terms(
     val signingBonus: Long,
     /** Primas por objetivos (anual, máximo) */
     val performanceBonus: Long,
+    /** Probabilidad realista (0..100) de cobrar las primas por objetivos. < 20 = variable trampa */
+    val bonusProbability: Int = 50,
     /** Cláusula de rescisión. Al agente le interesa baja; al club, alta. */
     val releaseClause: Long,
     /** % de futura venta reservado para el jugador/agencia */
@@ -34,9 +49,14 @@ data class Terms(
     fun clamp(): Terms = copy(
         salary = salary.coerceAtLeast(0), years = years.coerceIn(1, 5),
         signingBonus = signingBonus.coerceAtLeast(0), performanceBonus = performanceBonus.coerceAtLeast(0),
+        bonusProbability = bonusProbability.coerceIn(1, 95),
         releaseClause = releaseClause.coerceAtLeast(0), sellOnPct = sellOnPct.coerceIn(0, 30),
         agentFeePct = agentFeePct.coerceIn(0, 15), hiddenCommission = hiddenCommission.coerceAtLeast(0),
     )
+
+    /** Valor esperado de las primas: lo que realmente cobrará de media. */
+    val expectedBonus: Long get() = performanceBonus * bonusProbability / 100
+    val isTrapBonus: Boolean get() = performanceBonus > 0 && bonusProbability < 20
 }
 
 /** Límites internos (ocultos al jugador) del Director Deportivo. */
@@ -61,23 +81,59 @@ data class ClubLimits(
     )
 }
 
+/** Tácticas del agente (alto riesgo / alta recompensa). Cada una se usa una vez por negociación. */
 enum class PressureTactic(val display: String, val description: String) {
     LEAK_FAKE_INTEREST(
-        "Filtrar interés falso",
-        "Filtras a la prensa que un grande pregunta por él. Si cuela, el club sube. Si no, pierdes credibilidad.",
+        "Filtración a la prensa",
+        "Filtras interés de un rival para inflar el precio. Si el director descubre el farol, cae la confianza y tu reputación.",
     ),
     THREATEN_FREE_EXIT(
-        "Amenazar con salir libre",
-        "Solo renovaciones con ≤1 año de contrato. Sube mucho el techo, pero daña la relación con el club.",
+        "Último año (Bosman)",
+        "Solo renovaciones con ≤1 año: amenazas con agotar contrato y cobrar una prima millonaria como libre. Riesgo: el club lo manda a la grada.",
     ),
     FORCE_TRANSFER_REQUEST(
-        "Forzar salida",
-        "Pides al jugador que solicite el traspaso y se declare en rebeldía. Su club baja el precio, pero el vestuario y el entrenador no lo olvidan.",
+        "Rebeldía / Transfer request",
+        "Convences al jugador de no entrenar y pedir salir. El vendedor baja el precio, pero el jugador debe aceptar y el vestuario no olvida.",
+    ),
+    PACKAGE_DEAL(
+        "Operación puente",
+        "\"Te traigo a esta estrella si también fichas a este juvenil de mi agencia.\" Funciona si el club desea mucho al jugador.",
+    ),
+    STRATEGIC_CLAUSE(
+        "Cláusula liberatoria estratégica",
+        "Aceptas un sueldo menor a cambio de una cláusula baja: en 1-2 años otro club la pagará y volverás a cobrar comisión.",
     ),
     DEADLINE_ULTIMATUM(
         "Ultimátum",
-        "\"O se cierra hoy o nos vamos\". Funciona en los últimos días del mercado si el club te necesita.",
+        "\"O se cierra hoy o nos vamos.\" Solo en los últimos días de mercado y si el club te necesita.",
     ),
+    CALL_FAVOR(
+        "Cobrar un favor",
+        "Gastas 1 favor con directores deportivos: +25 de paciencia y mejor relación.",
+    ),
+    VIP_BOX(
+        "Reunión en el palco VIP",
+        "Requiere palco VIP: saltas al director y hablas con el presidente. Límites +6%.",
+    ),
+}
+
+/** Tácticas de la IA de los directores deportivos. */
+enum class ClubTactic(val display: String) {
+    BENCH_THREAT("Apartar del equipo (la grada)"),
+    SMEAR_CAMPAIGN("Campaña de desprestigio"),
+    FLASH_OFFER("Oferta relámpago"),
+    TRAP_BONUS("Variables trampa"),
+}
+
+/** Argumentos para convencer a tu propio cliente de aceptar un destino. */
+enum class PlayerArgument(val display: String, val pitch: String) {
+    MONEY("Dinero", "Es el contrato de tu vida. Piensa en tu familia y en tu futuro."),
+    SPORTING_PROJECT("Proyecto deportivo", "Es un club que va a por títulos. Aquí vas a crecer."),
+    MINUTES("Minutos", "Serás titular. Es lo que necesitas ahora."),
+    HOME_COMFORT("Calidad de vida", "Buena ciudad, buen clima, tu familia estará tranquila."),
+    ADVENTURE("Aventura", "Otra liga, otra cultura: te hará mejor jugador y persona."),
+    SHOWCASE("Escaparate", "Este paso te pone en el mapa. En dos años vamos a por algo grande."),
+    TRUST_ME("Confía en mí", "Llevo años cuidándote. Sé lo que hago."),
 }
 
 data class NegotiationState(
@@ -97,22 +153,43 @@ data class NegotiationState(
     val status: NegotiationStatus,
     val messages: List<ChatMessage>,
     val tacticsUsed: Set<PressureTactic> = emptySet(),
+    val clubTacticsUsed: Set<ClubTactic> = emptySet(),
+    val directorStyle: DirectorStyle = DirectorStyle.REASONABLE,
     /** Precio que pide el club vendedor (0 si libre/renovación) */
     val sellerAsk: Long = 0,
     /** Máximo que pagaría el club comprador por el traspaso */
     val buyerMaxFee: Long = 0,
-    /** Interés deportivo del club (0.6..1.4). Afecta al ultimátum. */
+    /** Interés deportivo del club (0.6..1.4) */
     val need: Double = 1.0,
+    /** Apalancamiento extra conseguido con tácticas (0..50) */
+    val leverageBonus: Int = 0,
+    /** El director te ha pillado un farol */
+    val bluffCaught: Boolean = false,
+    /** Oferta "tómalo o déjalo": el próximo movimiento debe ser aceptar */
+    val flashOffer: Boolean = false,
+    /** El club ha amenazado con la grada */
+    val benchThreat: Boolean = false,
+    /** Juvenil de tu agencia incluido como "operación puente" */
+    val packagePlayerId: Long? = null,
+    val strategicClause: Boolean = false,
+    val panicApplied: Boolean = false,
+    val collapseReason: String? = null,
     /** Efectos acumulados a aplicar al cerrar la negociación */
     val clubRelationDelta: Int = 0,
     val sellerRelationDelta: Int = 0,
     val reputationDelta: Int = 0,
     val playerCoachDelta: Int = 0,
     val playerMoraleDelta: Int = 0,
+    val playerCharismaDelta: Int = 0,
+    val satisfactionDelta: Int = 0,
+    val moralityDelta: Int = 0,
+    val favorsDirectorDelta: Int = 0,
+    val favorsPressDelta: Int = 0,
 ) {
     val feeFeasible get() = kind != NegotiationKind.TRANSFER || buyerMaxFee >= sellerAsk
     val agreedFee: Long get() = if (kind == NegotiationKind.TRANSFER && feeFeasible) (sellerAsk + buyerMaxFee) / 2 else 0
     val isOpen get() = status == NegotiationStatus.OPEN
+    val isLive get() = status.isLive
 }
 
 sealed interface AgentMove {
@@ -120,4 +197,5 @@ sealed interface AgentMove {
     data object AcceptOffer : AgentMove
     data object WalkAway : AgentMove
     data class Tactic(val tactic: PressureTactic) : AgentMove
+    data class Persuade(val argument: PlayerArgument) : AgentMove
 }
