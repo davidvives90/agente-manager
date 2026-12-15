@@ -3,12 +3,15 @@ name: Android APK
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  # Versión publicada: sube MINOR a mano al cambiar de fase; el último número es el nº de ejecución.
+  APP_VERSION: 0.1.${{ github.run_number }}
 
 jobs:
   build:
@@ -29,14 +32,13 @@ jobs:
       - name: Compilar APK
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.1.{0}', github.run_number) }}
+          VERSION_NAME: ${{ env.APP_VERSION }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Renombrar APK
         run: |
           mkdir -p dist
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then NAME="$GITHUB_REF_NAME"; else NAME="dev-${GITHUB_RUN_NUMBER}"; fi
-          cp app/build/outputs/apk/release/app-release.apk "dist/AgenteManager-${NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/AgenteManager-v${APP_VERSION}.apk"
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -44,9 +46,14 @@ jobs:
           name: AgenteManager-apk
           path: dist/*.apk
 
+      # Cada push a main publica una Release con el APK (crea el tag automáticamente).
       - name: Publicar Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: Agente Manager v${{ env.APP_VERSION }}
+          target_commitish: ${{ github.sha }}
           files: dist/*.apk
           generate_release_notes: true
+          make_latest: true

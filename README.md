@@ -3,7 +3,7 @@
 Juego mánager para Android en el que eres **agente de futbolistas y dueño de una agencia de representación**.
 Texto, tarjetas y tablas, modo oscuro, 100 % offline (base de datos local Room/SQLite). Sin servidores.
 
-> **Descargar el APK:** pestaña [Releases](../../releases) del repositorio. Cada push a `main` deja además el APK como artefacto en la pestaña *Actions*.
+> **Descargar el APK:** pestaña [Releases](../../releases) del repositorio (la más reciente arriba).
 
 ---
 
@@ -15,7 +15,7 @@ Texto, tarjetas y tablas, modo oscuro, 100 % offline (base de datos local Room/S
 | UI | **Jetpack Compose + Material 3** | UI declarativa: tarjetas, barras, chat de negociación con poco código. |
 | Persistencia | **Room (SQLite)** con KSP | Offline, tipado, consultas reactivas con `Flow`. |
 | Lógica de juego | Módulo **`:core` puro Kotlin/JVM** | Motores sin Android: se testean en segundos con JUnit y podrían reutilizarse (desktop, servidor, KMP). |
-| Build/CI | Gradle 8.11 + AGP 8.7, **GitHub Actions** | Cada tag `v*` compila, ejecuta tests y publica el APK en Releases. |
+| Build/CI | Gradle 8.11 + AGP 8.7, **GitHub Actions** | Cada push a `main` compila, ejecuta tests y publica el APK en Releases. |
 
 `minSdk 26` (Android 8.0) · `targetSdk 35`.
 
@@ -90,6 +90,6 @@ agente-manager/
 ./gradlew :app:assembleDebug   # APK de debug (necesita Android SDK)
 ```
 
-Para publicar una versión: `git tag v0.2.0 && git push --tags`. El workflow compila, prueba y adjunta el APK a la Release.
+Cada push a `main` compila, ejecuta los tests y publica automáticamente una Release `v0.X.N` con el APK adjunto.
 
 > El APK de release se firma con la clave de debug del runner si no configuras los secrets `KEYSTORE_*`. Funciona para instalar, pero cada versión lleva una firma distinta: para actualizar sin desinstalar, configura un keystore propio (ver `app/build.gradle.kts`).
