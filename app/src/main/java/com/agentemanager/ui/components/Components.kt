@@ -134,3 +134,56 @@ fun Metric(label: String, value: String, color: Color = Palette.TextPrimary, mod
 fun EmptyHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, modifier = Modifier.padding(vertical = 4.dp))
 }
+
+/** Modal de confirmación para acciones irreversibles (ultimátums, aceptar ofertas, despedir clientes…). */
+@Composable
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    danger: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.TextPrimary) },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(); onDismiss() },
+                colors = ButtonDefaults.buttonColors(containerColor = if (danger) Palette.Red else Palette.Emerald),
+            ) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar", color = Palette.TextMuted) } },
+    )
+}
+
+/** Barra de horquilla de scouting: rango visible (low..high) sobre una escala 0..200. */
+@Composable
+fun RangeBar(label: String, low: Int, high: Int, max: Int = 200, color: Color = Palette.Blue) {
+    Column(Modifier.fillMaxWidth()) {
+        Row {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, modifier = Modifier.weight(1f))
+            Text(if (low == high) "$low" else "$low – $high", style = MaterialTheme.typography.labelMedium, color = color)
+        }
+        Spacer(Modifier.height(3.dp))
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Palette.SurfaceHigh)
+        ) {
+            val start = maxWidth * (low.toFloat() / max).coerceIn(0f, 1f)
+            val width = (maxWidth * ((high - low).coerceAtLeast(1).toFloat() / max)).coerceAtLeast(4.dp)
+            Box(
+                Modifier.offset(x = start).width(width).fillMaxHeight()
+                    .clip(RoundedCornerShape(4.dp)).background(color.copy(alpha = 0.85f))
+            )
+        }
+    }
+}
+
+fun stars(v: Double): String {
+    val full = v.toInt()
+    val half = v - full >= 0.5
+    return "★".repeat(full) + (if (half) "½" else "") + "☆".repeat((5 - full - if (half) 1 else 0).coerceAtLeast(0))
+}

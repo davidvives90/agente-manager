@@ -11,7 +11,7 @@ permissions:
 
 env:
   # Versión publicada: sube MINOR a mano al cambiar de fase; el último número es el nº de ejecución.
-  APP_VERSION: 0.1.${{ github.run_number }}
+  APP_VERSION: 0.2.${{ github.run_number }}
 
 jobs:
   build:

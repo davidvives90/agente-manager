@@ -12,151 +12,168 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentemanager.GameViewModel
 import com.agentemanager.Screen
-import com.agentemanager.core.engine.GameEvent
+import com.agentemanager.Tab
+import com.agentemanager.core.engine.Economy
+import com.agentemanager.core.engine.MarketingEngine
 import com.agentemanager.core.engine.Tone
 import com.agentemanager.core.model.GameCalendar
 import com.agentemanager.ui.components.*
-import com.agentemanager.ui.events.EventDialog
-import com.agentemanager.ui.players.ClientRow
 import com.agentemanager.ui.theme.Palette
 
+/** Despacho: finanzas, alertas urgentes, reloj de temporada/mercado, botón de avanzar y mejoras de agencia. */
 @Composable
 fun DashboardScreen(vm: GameViewModel) {
     val agency by vm.agency.collectAsStateWithLifecycle()
-    val agencyEntity by vm.agencyEntity.collectAsStateWithLifecycle()
+    val entity by vm.agencyEntity.collectAsStateWithLifecycle()
     val clients by vm.clients.collectAsStateWithLifecycle()
     val events by vm.events.collectAsStateWithLifecycle()
     val negotiations by vm.negotiations.collectAsStateWithLifecycle()
     val news by vm.news.collectAsStateWithLifecycle()
-    val clubs by vm.clubs.collectAsStateWithLifecycle()
+    val sponsors by vm.sponsors.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    var openEvent by remember { mutableStateOf<GameEvent?>(null) }
-
     val a = agency ?: return
+    var confirmAdvance by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var upgrade by remember { mutableStateOf<Economy.Upgrade?>(null) }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // ---- Cabecera
+    val weeklyCost = Economy.weeklyCosts(a, clients.count { it.hasTutor })
+    val weeklyImage = MarketingEngine.agencyCut(sponsors.sumOf { MarketingEngine.weeklyIncome(it) }, a)
+    val crises = events.count { it.severity.name == "CRISIS" }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(a.name, style = MaterialTheme.typography.headlineSmall)
-                Text("${agencyEntity?.agentName ?: ""} · Temporada ${a.season}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Tag(a.phase.display, if (a.phase.isWindow) Palette.Amber else Palette.Blue)
-                    Tag(GameCalendar.label(a), if (a.isDeadlineDay) Palette.Red else Palette.Slate)
-                    if (a.phase.isWindow) {
-                        if (a.actionAvailable) Tag("1 ACCIÓN DISPONIBLE", Palette.Emerald) else Tag("ACCIÓN USADA", Palette.TextMuted)
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(a.name, style = MaterialTheme.typography.headlineSmall)
+                    Text("${a.agent.fullName} · «${a.agent.title}» · ${a.office.display}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
                 }
+                TextButton(onClick = { confirmExit = true }) { Text("Ranuras", color = Palette.TextMuted) }
             }
         }
-
-        // ---- Métricas
+        // ---- Reloj
         item {
-            SectionCard {
+            val accent = when {
+                a.isDeadlineDay && a.hour >= 23 -> Palette.Red
+                a.isDeadlineDay -> Palette.Amber
+                a.phase.isWindow -> Palette.Emerald
+                else -> Palette.Blue
+            }
+            SectionCard(title = "Temporada ${a.season} · ${a.phase.display}", accent = accent) {
+                Text(GameCalendar.label(a), style = MaterialTheme.typography.headlineSmall, color = accent)
+                when {
+                    a.isDeadlineDay -> {
+                        StatBar("Reloj (08:00 → 24:00)", a.hour - 8, 16, accent, "${a.hour}:00")
+                        Text(
+                            when {
+                                a.hour >= 23 -> "Zona del fax: 15% de que una operación cerrada ahora no llegue a tiempo."
+                                a.hour >= 18 -> "Pánico: los clubes con urgencias suben sus ofertas un 20–40%, pero se cometen más errores."
+                                else -> "Oferta = 2 h · ronda o táctica = 1 h · viaje = 3 h (sin jet)."
+                            }, style = MaterialTheme.typography.bodySmall, color = accent,
+                        )
+                    }
+                    a.phase.isWindow -> Text("Acciones principales hoy: ${a.actionsLeft}/${a.actionsPerDay}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    else -> Text("Las negociaciones de traspaso esperan al próximo mercado. Renovaciones y dilemas, siempre.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                }
+                Button(
+                    onClick = { if (events.any { it.severity.name == "CRISIS" }) confirmAdvance = true else vm.advance() },
+                    enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text(if (a.phase.isWindow) "Avanzar día ▸" else "Avanzar semana ▸", fontWeight = FontWeight.Bold) }
+            }
+        }
+        // ---- Finanzas
+        item {
+            SectionCard(title = "Finanzas", accent = if (a.money < 0) Palette.Red else Palette.Emerald) {
                 Row(Modifier.fillMaxWidth()) {
                     Metric("Caja", money(a.money), if (a.money >= 0) Palette.Emerald else Palette.Red, Modifier.weight(1f))
-                    Metric("Clientes", "${clients.size}/${a.maxClients}", modifier = Modifier.weight(1f))
-                    Metric("Oficina", "Nivel ${a.officeLevel}", modifier = Modifier.weight(1f))
+                    Metric("Temporada", money(a.seasonIncome), Palette.Emerald, Modifier.weight(1f))
+                    Metric("Patrimonio", money(Economy.netWorth(a, clients)), modifier = Modifier.weight(1f))
                 }
+                KeyValue("Gastos fijos / semana", "−" + money(weeklyCost), Palette.Amber)
+                KeyValue("Derechos de imagen / semana", "+" + money(weeklyImage), Palette.Emerald)
+                KeyValue("Comisión anual prevista", money(clients.sumOf { Economy.yearlyClientCommission(it) }), Palette.Emerald)
+                if (a.loan > 0) KeyValue("Préstamo pendiente (1%/sem)", money(a.loan), Palette.Red)
+                if (a.money < 20_000) OutlinedButton(onClick = { vm.requestLoan() }, enabled = !busy) { Text("Pedir préstamo al banco") }
+            }
+        }
+        // ---- Estatus
+        item {
+            SectionCard(title = "Estatus") {
                 StatBar("Reputación", a.reputation)
-            }
-        }
-
-        // ---- Avanzar
-        item {
-            Button(
-                onClick = vm::advance, enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = if (a.isDeadlineDay) Palette.Red else Palette.Emerald),
-            ) {
-                Text(
-                    when {
-                        a.isDeadlineDay -> "Cerrar Deadline Day ▸"
-                        a.phase.isWindow -> "Avanzar al día ${a.dayOrWeek + 1} ▸"
-                        else -> "Simular semana ▸"
-                    },
-                    fontWeight = FontWeight.Bold,
+                StatBar(
+                    "Moralidad · ${a.moralityLabel}", a.morality + 100, 200,
+                    if (a.morality >= 0) Palette.Emerald else Palette.Red, "${a.morality}",
                 )
+                Text("Protector atrae familias y promesas; Tiburón cobra más rápido pero los clubes te cogen manía.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                Row(Modifier.fillMaxWidth()) {
+                    Metric("Clientes", "${clients.size}/${a.maxClients}", modifier = Modifier.weight(1f))
+                    Metric("Favores", "${a.favorsCoach}·${a.favorsDirector}·${a.favorsPress}", Palette.Violet, Modifier.weight(1f))
+                    Metric("Ojeadores", "${a.scouts}★", Palette.Blue, Modifier.weight(1f))
+                }
             }
         }
-
-        // ---- Bandeja de eventos
+        // ---- Alertas
+        if (events.isNotEmpty() || negotiations.isNotEmpty()) item {
+            SectionCard(title = "Urgente", accent = if (crises > 0) Palette.Red else Palette.Amber, onClick = { vm.tab(Tab.INBOX) }) {
+                if (negotiations.isNotEmpty()) Text("${negotiations.size} negociaciones abiertas", style = MaterialTheme.typography.titleSmall)
+                if (events.isNotEmpty()) Text("${events.size} mensajes pendientes${if (crises > 0) " · $crises crisis" else ""}", style = MaterialTheme.typography.titleSmall, color = if (crises > 0) Palette.Red else Palette.TextPrimary)
+                events.take(3).forEach { e -> Text("• ${e.title}", style = MaterialTheme.typography.bodySmall, color = severityColor(e.severity)) }
+            }
+        }
+        val alerts = clients.filter { it.contractYearsLeft <= 1 || it.clubId == null || it.frozen || it.agentSatisfaction < 35 || it.morale < 30 }
+        if (alerts.isNotEmpty()) item {
+            SectionCard(title = "Clientes que necesitan atención", accent = Palette.Amber) {
+                alerts.take(5).forEach { p ->
+                    val why = when {
+                        p.clubId == null -> "sin equipo"
+                        p.frozen -> "apartado en la grada"
+                        p.agentSatisfaction < 35 -> "descontento contigo (${p.agentSatisfaction})"
+                        p.morale < 30 -> "moral por los suelos"
+                        else -> "último año de contrato"
+                    }
+                    TextButton(onClick = { vm.open(Screen.PlayerDetail(p.id)) }) { Text("${p.fullName}: $why", color = Palette.Amber) }
+                }
+            }
+        }
+        // ---- Mejoras
         item {
-            SectionCard(title = "Bandeja de entrada", accent = if (events.isNotEmpty()) Palette.Amber else null, trailing = {
-                if (events.isNotEmpty()) Tag("${events.size}", Palette.Amber)
-            }) {
-                if (events.isEmpty()) EmptyHint("Sin asuntos pendientes. Todo tranquilo… por ahora.")
-                events.take(6).forEach { ev ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(8.dp).padding(0.dp)) {
-                            Surface(color = severityColor(ev.severity), shape = MaterialTheme.shapes.extraSmall, modifier = Modifier.fillMaxSize()) {}
-                        }
-                        Spacer(Modifier.width(10.dp))
+            SectionCard(title = "Mejoras de agencia") {
+                Economy.Upgrade.entries.forEach { u ->
+                    val cost = Economy.upgradeCost(a, u)
+                    val locked = Economy.upgradeLockedReason(a, u)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(ev.title, style = MaterialTheme.typography.titleSmall)
-                            Text(ev.stamp, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                            Text(u.display, style = MaterialTheme.typography.titleSmall)
+                            Text(locked ?: u.description, style = MaterialTheme.typography.bodySmall, color = if (locked != null) Palette.TextMuted else Palette.Slate)
                         }
-                        TextButton(onClick = { openEvent = ev }) { Text("Decidir") }
-                    }
-                }
-                if (events.size > 6) EmptyHint("+${events.size - 6} más")
-            }
-        }
-
-        // ---- Negociaciones abiertas
-        if (negotiations.isNotEmpty()) item {
-            SectionCard(title = "Negociaciones en curso", accent = Palette.Emerald) {
-                negotiations.forEach { n ->
-                    val p = clients.firstOrNull { it.id == n.playerId }
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${p?.fullName ?: "Jugador"} ↔ ${clubs[n.clubId]?.name ?: "Club"}", style = MaterialTheme.typography.titleSmall)
-                                Text("${n.kind.display} · ronda ${n.round}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                            }
-                            TextButton(onClick = { vm.push(Screen.Negotiation(n.id)) }) { Text("Abrir") }
-                        }
-                        StatBar("Paciencia del DD", n.patience)
+                        if (cost != null && locked == null) OutlinedButton(onClick = { upgrade = u }, enabled = !busy && a.money >= cost) { Text(money(cost)) }
+                        else if (cost == null) Tag("MÁX", Palette.Emerald)
                     }
                 }
             }
         }
-
-        // ---- Clientes
-        item {
-            SectionCard(title = "Tu cartera", trailing = { TextButton(onClick = { vm.navigateRoot(Screen.Clients) }) { Text("Ver todo") } }) {
-                if (clients.isEmpty()) EmptyHint("No tienes clientes. Ve al Mercado a captar talento.")
-                clients.take(5).forEach { p -> ClientRow(p, clubs[p.clubId]) { vm.push(Screen.PlayerDetail(p.id)) } }
-            }
-        }
-
         // ---- Noticias
-        item { Text("TELETIPO", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted) }
-        items(news, key = { it.id }) { n ->
-            Row(Modifier.fillMaxWidth()) {
-                Text("●", color = toneColor(Tone.valueOf(n.tone)), style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(n.text, style = MaterialTheme.typography.bodyMedium)
-                    Text(n.stamp, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                }
+        item { Text("ÚLTIMAS NOTICIAS", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted) }
+        items(news.take(15), key = { it.id }) { n ->
+            Row {
+                Text(n.stamp, style = MaterialTheme.typography.labelMedium, color = Palette.TextMuted, modifier = Modifier.width(110.dp))
+                Text(n.text, style = MaterialTheme.typography.bodySmall, color = toneColor(runCatching { Tone.valueOf(n.tone) }.getOrDefault(Tone.NEUTRAL)))
             }
         }
+        item { Text("Ingresos de imagen esta temporada: ${money(entity?.imageRightsSeason ?: 0)}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted) }
     }
 
-    openEvent?.let { ev ->
-        EventDialog(
-            event = ev,
-            playerName = clients.firstOrNull { it.id == ev.playerId }?.fullName,
-            onChoose = { idx -> vm.resolveEvent(ev.id, idx); openEvent = null },
-            onDismiss = { openEvent = null },
+    if (confirmAdvance) ConfirmDialog(
+        "Hay crisis sin resolver", "Si avanzas, las crisis pendientes seguirán ahí y pueden empeorar. ¿Avanzar igualmente?",
+        "Avanzar", danger = true, onConfirm = { vm.advance() }, onDismiss = { confirmAdvance = false },
+    )
+    if (confirmExit) ConfirmDialog(
+        "Volver al menú", "La partida está guardada automáticamente. ¿Volver a las ranuras?", "Salir",
+        onConfirm = { vm.exitToMenu() }, onDismiss = { confirmExit = false },
+    )
+    upgrade?.let { u ->
+        ConfirmDialog(
+            u.display, "${u.description}\n\nCoste: ${money(Economy.upgradeCost(a, u) ?: 0)}. No se puede deshacer.", "Comprar",
+            onConfirm = { vm.buyUpgrade(u) }, onDismiss = { upgrade = null },
         )
     }
 }

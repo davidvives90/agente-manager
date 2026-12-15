@@ -1,51 +1,88 @@
 package com.agentemanager.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentemanager.GameViewModel
+import com.agentemanager.Menu
 import com.agentemanager.Screen
-import com.agentemanager.core.model.Country
+import com.agentemanager.Tab
+import com.agentemanager.core.engine.Achievement
 import com.agentemanager.ui.dashboard.DashboardScreen
-import com.agentemanager.ui.events.AgencyScreen
+import com.agentemanager.ui.inbox.InboxScreen
+import com.agentemanager.ui.market.MarketScreen
+import com.agentemanager.ui.menu.AgentCreatorScreen
+import com.agentemanager.ui.menu.SlotsScreen
 import com.agentemanager.ui.negotiation.NegotiationScreen
 import com.agentemanager.ui.players.ClientsScreen
-import com.agentemanager.ui.players.MarketScreen
 import com.agentemanager.ui.players.PlayerDetailScreen
 import com.agentemanager.ui.theme.Palette
+import com.agentemanager.ui.world.WorldScreen
+import kotlinx.coroutines.delay
 
-private data class Tab(val screen: Screen, val label: String, val icon: ImageVector)
-
-private val tabs = listOf(
-    Tab(Screen.Dashboard, "Inicio", Icons.Filled.Home),
-    Tab(Screen.Clients, "Clientes", Icons.Filled.Person),
-    Tab(Screen.Market, "Mercado", Icons.Filled.Search),
-    Tab(Screen.Agency, "Agencia", Icons.Filled.Star),
-)
+private fun Tab.icon(): ImageVector = when (this) {
+    Tab.OFFICE -> Icons.Filled.Home
+    Tab.CLIENTS -> Icons.Filled.Person
+    Tab.MARKET -> Icons.Filled.Search
+    Tab.INBOX -> Icons.Filled.Email
+    Tab.WORLD -> Icons.Filled.Place
+}
 
 @Composable
 fun AppRoot(vm: GameViewModel) {
-    val hasGame by vm.hasGame.collectAsStateWithLifecycle()
+    val repo by vm.repo.collectAsStateWithLifecycle()
+    val menu by vm.menu.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
-    when (hasGame) {
-        null -> Box(Modifier.fillMaxSize().background(Palette.Background), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Palette.Emerald)
+    // Banner global de logros (se dispara desde cualquier pantalla)
+    var banner by remember { mutableStateOf<Achievement?>(null) }
+    LaunchedEffect(Unit) { vm.toasts.collect { banner = it; delay(3500); banner = null } }
+
+    Box(Modifier.fillMaxSize().background(Palette.Background)) {
+        if (repo == null) {
+            when (val m = menu) {
+                Menu.Slots -> SlotsScreen(vm, snackbar)
+                is Menu.Creator -> AgentCreatorScreen(vm, m.slot, snackbar)
+            }
+        } else GameShell(vm, snackbar)
+
+        AnimatedVisibility(
+            visible = banner != null,
+            enter = slideInVertically { -it }, exit = slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+        ) {
+            banner?.let { a ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.SurfaceHigh)
+                        .border(1.dp, Palette.Amber, RoundedCornerShape(14.dp)).padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("🏆", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("LOGRO DESBLOQUEADO", style = MaterialTheme.typography.labelSmall, color = Palette.Amber)
+                        Text(a.title, style = MaterialTheme.typography.titleMedium)
+                        Text(a.description, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    }
+                }
+            }
         }
-        false -> NewGameScreen(vm, snackbar)
-        true -> GameShell(vm, snackbar)
     }
 }
 
@@ -53,20 +90,32 @@ fun AppRoot(vm: GameViewModel) {
 private fun GameShell(vm: GameViewModel, snackbar: SnackbarHostState) {
     val screen by vm.screen.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    BackHandler(enabled = screen !is Screen.Dashboard) { if (!vm.back()) vm.navigateRoot(Screen.Dashboard) }
-    val isRoot = tabs.any { it.screen == screen }
+    val events by vm.events.collectAsStateWithLifecycle()
+    val negotiations by vm.negotiations.collectAsStateWithLifecycle()
+    val isRoot = screen is Screen.Main
+    BackHandler(enabled = !isRoot || (screen as? Screen.Main)?.tab != Tab.OFFICE) {
+        if (!vm.back()) vm.tab(Tab.OFFICE)
+    }
 
     Scaffold(
         containerColor = Palette.Background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (isRoot) NavigationBar(containerColor = Palette.Surface) {
-                tabs.forEach { tab ->
+                Tab.entries.forEach { tab ->
+                    val badge = when (tab) {
+                        Tab.INBOX -> events.size + negotiations.size
+                        else -> 0
+                    }
                     NavigationBarItem(
-                        selected = screen == tab.screen,
-                        onClick = { vm.navigateRoot(tab.screen) },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
+                        selected = (screen as? Screen.Main)?.tab == tab,
+                        onClick = { vm.tab(tab) },
+                        icon = {
+                            BadgedBox(badge = { if (badge > 0) Badge(containerColor = Palette.Amber) { Text("$badge") } }) {
+                                Icon(tab.icon(), contentDescription = tab.label)
+                            }
+                        },
+                        label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Palette.Emerald, selectedTextColor = Palette.Emerald,
                             indicatorColor = Palette.EmeraldDark.copy(alpha = 0.4f),
@@ -79,46 +128,17 @@ private fun GameShell(vm: GameViewModel, snackbar: SnackbarHostState) {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (val s = screen) {
-                Screen.Dashboard -> DashboardScreen(vm)
-                Screen.Clients -> ClientsScreen(vm)
-                Screen.Market -> MarketScreen(vm)
-                Screen.Agency -> AgencyScreen(vm)
+                is Screen.Main -> when (s.tab) {
+                    Tab.OFFICE -> DashboardScreen(vm)
+                    Tab.CLIENTS -> ClientsScreen(vm)
+                    Tab.MARKET -> MarketScreen(vm)
+                    Tab.INBOX -> InboxScreen(vm)
+                    Tab.WORLD -> WorldScreen(vm)
+                }
                 is Screen.PlayerDetail -> PlayerDetailScreen(vm, s.playerId)
                 is Screen.Negotiation -> NegotiationScreen(vm, s.negotiationId)
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter), color = Palette.Emerald)
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NewGameScreen(vm: GameViewModel, snackbar: SnackbarHostState) {
-    var agent by remember { mutableStateOf("") }
-    var agency by remember { mutableStateOf("") }
-    var country by remember { mutableStateOf(Country.SPAIN) }
-    val busy by vm.busy.collectAsStateWithLifecycle()
-
-    Scaffold(containerColor = Palette.Background, snackbarHost = { SnackbarHost(snackbar) }) { pad ->
-        Column(
-            Modifier.fillMaxSize().padding(pad).padding(24.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Spacer(Modifier.height(24.dp))
-            Text("AGENTE MANAGER", style = MaterialTheme.typography.labelSmall, color = Palette.Emerald)
-            Text("Empiezas con un despacho minúsculo y tres juveniles de regional. El resto depende de ti.", style = MaterialTheme.typography.headlineSmall)
-            OutlinedTextField(agent, { agent = it }, label = { Text("Tu nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(agency, { agency = it }, label = { Text("Nombre de la agencia") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Text("País de origen", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Country.entries.forEach { c ->
-                    FilterChip(selected = c == country, onClick = { country = c }, label = { Text(c.display) })
-                }
-            }
-            Button(
-                onClick = { vm.newGame(agent, agency, country) }, enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(if (busy) "Generando 5 países, 20 ligas y ~7.000 jugadores…" else "Abrir la agencia") }
         }
     }
 }
