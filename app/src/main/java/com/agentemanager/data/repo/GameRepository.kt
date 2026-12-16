@@ -891,7 +891,7 @@ class GameRepository(
         events.insertAll(
             listOf(
                 GameEvent(
-                    kind = EventKind.SPONSOR_OFFER, playerId = p.id, severity = Severity.OPPORTUNITY, channel = "DILEMMA",
+                    kind = EventKind.SPONSORSHIP_OFFER, playerId = p.id, severity = Severity.OPPORTUNITY, channel = "DILEMMA",
                     title = "${deal.brand} quiere a ${p.lastName}",
                     body = "${deal.category.display} · ${deal.tier.display}: ${NegotiationEngine.money(deal.annualValue)}/año durante ${deal.yearsLeft} años, ${deal.weeklyHours} h/semana de campañas.",
                     choices = listOf(
