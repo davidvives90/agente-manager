@@ -181,6 +181,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun poach(playerId: Long, feePct: Int) = act { it.poach(playerId, feePct) }
     fun dinnerWithCoach() = act { it.dinnerWithCoach() }
     fun pressExclusive(playerId: Long) = act { it.pressExclusive(playerId) }
+    fun individualTalk(playerId: Long) = act { it.individualTalk(playerId) }
+    fun searchSponsor(playerId: Long) = act { it.searchSponsor(playerId) }
     fun useCoachFavor(playerId: Long) = act { it.useCoachFavor(playerId) }
     fun usePressFavor(playerId: Long) = act { it.usePressFavor(playerId) }
     fun useDirectorFavor(clubId: Long) = act { it.useDirectorFavor(clubId) }
@@ -199,7 +201,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun player(id: Long): Player? = query { it.player(id) }
-    suspend fun suitableClubs(p: Player): List<Club> = query { it.suitableClubs(p) } ?: emptyList()
+    suspend fun suitableClubs(p: Player): List<GameRepository.ClubOption> = query { it.suitableClubs(p) } ?: emptyList()
+    suspend fun marketAccess(): MarketAccess? = query { it.marketAccess() }
     suspend fun search(f: ScoutingEngine.SmartFilter, q: String): List<ScoutedPlayer> = query { it.search(f, q) } ?: emptyList()
     suspend fun sponsorsOf(id: Long): List<SponsorDeal> = query { it.sponsorsOf(id) } ?: emptyList()
     suspend fun standings(): Map<League, List<Club>> = query { it.standings() } ?: emptyMap()

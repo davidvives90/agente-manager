@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentemanager.GameViewModel
 import com.agentemanager.Screen
+import com.agentemanager.core.engine.MarketAccess
 import com.agentemanager.core.engine.ScoutingEngine
 import com.agentemanager.data.repo.ScoutedPlayer
 import com.agentemanager.ui.components.*
@@ -25,7 +26,8 @@ fun MarketScreen(vm: GameViewModel) {
     var filter by remember { mutableStateOf(ScoutingEngine.SmartFilter.YOUTH) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ScoutedPlayer>?>(null) }
-    LaunchedEffect(filter, query, busy) { if (!busy) results = vm.search(filter, query) }
+    var access by remember { mutableStateOf<MarketAccess?>(null) }
+    LaunchedEffect(filter, query, busy) { if (!busy) { results = vm.search(filter, query); access = vm.marketAccess() } }
     val a = agency ?: return
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -36,10 +38,20 @@ fun MarketScreen(vm: GameViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
             )
         }
+        access?.let { acc ->
+            item {
+                SectionCard(title = "Tu radar · nivel ${acc.level}/4", accent = if (acc.level < 4) Palette.Amber else Palette.Emerald) {
+                    Text(acc.label, style = MaterialTheme.typography.bodyMedium)
+                    acc.nextUnlock?.let { Text("🔒 $it", style = MaterialTheme.typography.bodySmall, color = Palette.Amber) }
+                }
+            }
+        }
         item {
-            SectionCard(title = "Torneo juvenil / regional", accent = Palette.Blue) {
-                Text("Ojeo barato y de alto riesgo: 5 chavales de categoría regional a tu lista. Puede salir una joya… o nada.", style = MaterialTheme.typography.bodySmall)
-                Button(onClick = { vm.youthTournament() }, enabled = !busy && a.actionAvailable) { Text("Ir al torneo (${money(ScoutingEngine.tournamentCost(a))})") }
+            SectionCard(title = "Torneo sub-19", accent = Palette.Blue) {
+                Text("5 promesas de categoría regional a tu lista; las que has visto en persona firman más fácil contigo. Puede salir una joya… o nada.", style = MaterialTheme.typography.bodySmall)
+                val cost = ScoutingEngine.tournamentCost(a)
+                Button(onClick = { vm.youthTournament() }, enabled = !busy && a.actionAvailable) { Text(if (cost == 0L) "Ir al torneo (vas tú, gratis)" else "Mandar ojeador (${money(cost)})") }
+                if (!a.actionAvailable) Text("Sin acciones disponibles en este turno.", style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
             }
         }
         item {
@@ -86,7 +98,7 @@ private fun ScoutCard(sp: ScoutedPlayer, onClick: () -> Unit) {
             if (p.releaseClause in 1..(p.marketValue * 13 / 10)) Tag("CLÁUSULA ${money(p.releaseClause)}", Palette.Blue)
             if (p.rivalAgencyId != null) Tag(if (p.agentSatisfaction < 40) "DESCONTENTO CON SU AGENTE" else "CON AGENTE", if (p.agentSatisfaction < 40) Palette.Emerald else Palette.Slate)
             if (p.shortlisted) Tag("EN MI LISTA", Palette.Violet)
-            sp.report.traitHint?.let { Tag(it.uppercase(), Palette.Red) }
+            sp.report.tags.take(2).forEach { Tag(it.uppercase(), if (it.contains("lesion", true) || it.contains("tóxico")) Palette.Red else Palette.Violet) }
         }
     }
 }

@@ -13,7 +13,7 @@ object GameCalendar {
     fun advance(a: Agency): Tick {
         val limit = if (a.phase.isWindow) WINDOW_DAYS else WEEKS_PER_HALF
         if (a.dayOrWeek < limit) {
-            return Tick(a.copy(dayOrWeek = a.dayOrWeek + 1, actionsLeft = a.actionsPerDay, hour = 8), false, false)
+            return Tick(a.copy(dayOrWeek = a.dayOrWeek + 1, actionsLeft = a.actionsFor(a.phase), hour = 8), false, false)
         }
         val next = when (a.phase) {
             Phase.SUMMER_WINDOW -> Phase.FIRST_HALF
@@ -24,7 +24,7 @@ object GameCalendar {
         val seasonEnded = a.phase == Phase.SECOND_HALF
         return Tick(
             a.copy(
-                phase = next, dayOrWeek = 1, actionsLeft = a.actionsPerDay, hour = 8,
+                phase = next, dayOrWeek = 1, actionsLeft = a.actionsFor(next), hour = 8,
                 season = if (seasonEnded) a.season + 1 else a.season,
             ),
             phaseChanged = true, seasonEnded = seasonEnded,

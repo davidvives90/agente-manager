@@ -20,7 +20,12 @@ data class ScoutReport(
     val stars: Double,
     val traitHint: String?,
     val confidence: Int,
+    /** Etiquetas reveladas por el seguimiento (Desarrollo tardío, Propenso a lesiones, Mentalidad ganadora…) */
+    val tags: List<String> = emptyList(),
 )
+
+/** Qué parte del mercado ve tu agencia según su prestigio. */
+data class MarketAccess(val level: Int, val minTier: Int, val maxValue: Long, val label: String, val nextUnlock: String?)
 
 /**
  * Scouting con niebla de guerra.
@@ -72,7 +77,15 @@ object ScoutingEngine {
             else -> null
         }
         val confidence = (100 - hw * 4).roundToInt().coerceIn(5, 99)
-        return ScoutReport(ca, paFixed, starsFor(paFixed.mid), hint, confidence)
+        val known = forClient || p.scoutKnowledge >= 40
+        val tags = buildList {
+            hint?.let { add(it.removePrefix("⚠ ")) }
+            if (known && p.personality in setOf(Personality.OBSESSIVE, Personality.LEADER, Personality.MODEL_PRO)) add("Mentalidad ganadora")
+            if (known && p.personality in setOf(Personality.PARTY_ANIMAL, Personality.VOLATILE)) add("Vida nocturna / conflictivo")
+            if (known && p.environment == Environment.TOXIC) add("Entorno tóxico")
+            if (p.scoutKnowledge >= 60 || forClient) add(p.personality.display)
+        }
+        return ScoutReport(ca, paFixed, starsFor(paFixed.mid), hint, confidence, tags)
     }
 
     fun starsFor(pa: Int): Double = ((pa / 40.0) * 2).roundToInt() / 2.0
@@ -88,7 +101,31 @@ object ScoutingEngine {
     fun knowledgeGain(agency: Agency): Int = 15 + agency.scouts * 5 + (agency.agent.scouting - 5)
 
     /** Torneo juvenil: coste y nº de jugadores que se descubren. Alto riesgo: rangos amplios, alguna joya. */
-    fun tournamentCost(agency: Agency): Long = if (agency.agent.background == Background.SCOUT) 600 else 1_500
+    fun tournamentCost(agency: Agency): Long = when (agency.agent.background) {
+        Background.SCOUT, Background.EX_PLAYER -> 0 // vas tú mismo
+        else -> if (agency.scouts > 0) 300L else 800L
+    }
+
+    // ------------------------------------------------------------- acceso al mercado por prestigio
+
+    /**
+     * Nivel 1 (cafetería, reputación ≤ 20): juveniles regionales, 3ª/4ª y libres de 5 k€ a 250 k€.
+     * Nivel 2 (reputación 21–40 o despacho): hasta 2ª División y 3 M€. Nivel 3 (41–65 u oficinas): 1ª hasta 25 M€.
+     * Nivel 4 (> 65 o sede internacional): todo el mercado.
+     */
+    fun access(a: Agency): MarketAccess {
+        val byRep = when { a.reputation <= 20 -> 1; a.reputation <= 40 -> 2; a.reputation <= 65 -> 3; else -> 4 }
+        val level = maxOf(byRep, (a.officeLevel).coerceAtMost(4))
+        return when (level) {
+            1 -> MarketAccess(1, 3, 250_000, "3ª/4ª División, juveniles regionales y libres (hasta 250 k€)", "Reputación 21 o despacho compartido: 2ª División")
+            2 -> MarketAccess(2, 2, 3_000_000, "Hasta 2ª División (hasta 3 M€)", "Reputación 41 u oficinas propias: 1ª División")
+            3 -> MarketAccess(3, 1, 25_000_000, "Todas las divisiones (hasta 25 M€)", "Reputación 66 o sede internacional: estrellas sin límite")
+            else -> MarketAccess(4, 1, Long.MAX_VALUE, "Mercado completo", null)
+        }
+    }
+
+    fun visible(p: Player, clubTier: Int?, access: MarketAccess): Boolean =
+        (clubTier == null || clubTier >= access.minTier) && p.marketValue in 5_000..access.maxValue
 
     /** Selecciona hasta n juveniles "descubiertos" en un torneo regional, sesgados a los que más esconden. */
     fun tournamentPicks(candidates: List<Player>, agency: Agency, rng: Random, n: Int = 5): List<Player> {

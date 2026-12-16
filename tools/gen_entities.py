@@ -7,7 +7,10 @@ player=[("id","Long"),("firstName","String"),("lastName","String"),("age","Int")
 ("rivalAgencyId","Long?"),("agentSatisfaction","Int"),("agentFeePct","Int"),("seasonMinutes","Int"),("seasonGoals","Int"),("overloadWeeks","Int"),
 ("injuredWeeks","Int"),("mediaExposure","Int"),("coachRelation","Int"),("hasTutor","Boolean"),("isolatedWeeks","Int"),("frozen","Boolean"),
 ("retired","Boolean"),("calledUp","Boolean"),("shortlisted","Boolean"),("clientSinceSeason","Int"),("recruitedTier","Int"),("recruitedValue","Long"),
-("timesSoldByAgency","Int"),("clubChangesWhileClient","Int")]
+("timesSoldByAgency","Int"),("clubChangesWhileClient","Int"),
+("loanParentClubId","Long?"),("loanBuyOption","Long"),("preContractClubId","Long?"),("preContractSalary","Long"),("preContractYears","Int"),("careerLog","String")]
+# Columnas añadidas en la versión 3 de la base de datos (migración 2→3): necesitan valor por defecto
+DEFAULTS={"loanBuyOption":"0","preContractSalary":"0","preContractYears":"0","careerLog":"''"}
 club=[("id","Long"),("name","String"),("leagueId","Long"),("tier","Int"),("country",("Country",E)),("prestige","Int"),("transferBudget","Long"),
 ("wageBudget","Long"),("agentRelation","Int"),("squadQuality","Int"),("directorStyle",("DirectorStyle",E)),("inChampions","Boolean"),
 ("played","Int"),("won","Int"),("drawn","Int"),("lost","Int"),("goalsFor","Int"),("goalsAgainst","Int"),("titles","Int")]
@@ -22,6 +25,8 @@ def ent(name, table, fields, pk, autogen=False, indices=""):
         tt = "String" if isinstance(t,tuple) else t
         if f==pk:
             out.append(f"    @PrimaryKey{'(autoGenerate = true)' if autogen else ''} val {f}: {tt}{' = 0' if autogen else ''},")
+        elif f in DEFAULTS and table=="players":
+            out.append(f'    @ColumnInfo(defaultValue = "{DEFAULTS[f]}") val {f}: {tt},')
         else:
             out.append(f"    val {f}: {tt},")
     out.append(")")
@@ -37,6 +42,7 @@ def to_model(model, entity, fields):
 
 print("""package com.agentemanager.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey

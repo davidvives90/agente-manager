@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Una base de datos SQLite independiente por ranura de guardado (slot_1.db … slot_5.db).
@@ -16,7 +18,7 @@ import androidx.room.RoomDatabase
         RivalEntity::class, ContractEntity::class, EventEntity::class, NegotiationEntity::class, NewsEntity::class,
         TrophyEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,9 +33,22 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun fileName(slot: Int) = "slot_$slot.db"
 
+        /** v0.3: cesiones, precontratos e historial de carrera. Conserva las partidas (y los backups importados) de v0.2. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE players ADD COLUMN loanParentClubId INTEGER")
+                db.execSQL("ALTER TABLE players ADD COLUMN loanBuyOption INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE players ADD COLUMN preContractClubId INTEGER")
+                db.execSQL("ALTER TABLE players ADD COLUMN preContractSalary INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE players ADD COLUMN preContractYears INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE players ADD COLUMN careerLog TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun open(context: Context, slot: Int): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, fileName(slot))
                 .setJournalMode(JournalMode.TRUNCATE)
+                .addMigrations(MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
     }

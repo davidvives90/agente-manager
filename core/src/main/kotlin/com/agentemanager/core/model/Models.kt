@@ -146,8 +146,19 @@ data class Player(
     val recruitedValue: Long = 0,
     val timesSoldByAgency: Int = 0,
     val clubChangesWhileClient: Int = 0,
+    /** Cesión: club propietario al que vuelve al final de temporada (null si no está cedido) */
+    val loanParentClubId: Long? = null,
+    /** Opción de compra de la cesión (0 = sin opción) */
+    val loanBuyOption: Long = 0,
+    /** Precontrato firmado (Bosman): se incorpora a este club cuando acabe su contrato */
+    val preContractClubId: Long? = null,
+    val preContractSalary: Long = 0,
+    val preContractYears: Int = 0,
+    /** Historial de carrera: "temporada|club|valor;..." */
+    val careerLog: String = "",
 ) {
     val fullName get() = "$firstName $lastName"
+    val onLoan get() = loanParentClubId != null
     val marketValue: Long get() = Valuation.marketValue(this)
     /** Compatibilidad: atractivo publicitario en escala 1..20 */
     val marketability: Int get() = (charisma / 5).coerceIn(1, 20)
@@ -163,7 +174,7 @@ enum class Background(
     val legal: Double = 0.0,
     val sponsorship: Double = 0.0,
     val scoutingPrecision: Double = 0.0,
-    val startMoney: Long = 15_000,
+    val startMoney: Long = 4_000,
     val startRelationTopClubs: Int = 0,
     val traditionalClubDistrust: Int = 0,
     val humblePlayersPenalty: Double = 0.0,
@@ -183,11 +194,11 @@ enum class Background(
     ),
     SCOUT(
         "Ojeador de cantera", "Horquillas un 20% más precisas y ojeo juvenil más barato, pero apenas tienes dinero.",
-        scoutingPrecision = 0.20, talentDetection = 0.05, startMoney = 6_000,
+        scoutingPrecision = 0.20, talentDetection = 0.05, startMoney = 3_000,
     ),
     NEPO(
         "Hijo de directivo / Enchufado", "Más capital y +10 de relación con clubes de 1ª y 2ª, pero los jugadores humildes te ven como poco trabajador.",
-        startMoney = 60_000, startRelationTopClubs = 10, humblePlayersPenalty = 0.15,
+        startMoney = 15_000, startRelationTopClubs = 10, humblePlayersPenalty = 0.15,
     ),
 }
 
@@ -220,7 +231,7 @@ data class AgentProfile(
 
 /** Niveles de oficina: desbloquean plazas de clientes y acceso a clubes top. */
 enum class OfficeLevel(val display: String, val maxClients: Int, val topClubsAccess: Boolean, val weeklyRent: Long) {
-    CAFE("Mesa en una cafetería", 3, false, 0),
+    CAFE("Mesa en una cafetería", 3, false, 150),
     SHARED("Despacho compartido", 6, false, 250),
     OWN("Oficinas propias", 10, true, 1_200),
     INTERNATIONAL("Sede internacional", 16, true, 6_000),
@@ -264,8 +275,10 @@ data class Agency(
     val office: OfficeLevel get() = OfficeLevel.entries[(officeLevel - 1).coerceIn(0, OfficeLevel.entries.size - 1)]
     val maxClients get() = office.maxClients
     val isDeadlineDay get() = phase.isWindow && dayOrWeek == GameCalendar.WINDOW_DAYS
-    val actionAvailable get() = !phase.isWindow || (if (isDeadlineDay) hour < 24 else actionsLeft > 0)
+    val actionAvailable get() = if (isDeadlineDay) hour < 24 else actionsLeft > 0
     val actionsPerDay get() = if (privateJet) 2 else 1
+    /** Acciones disponibles en el turno: 1 por día de mercado (2 con jet), 3 por semana de temporada. */
+    fun actionsFor(p: Phase) = if (p.isWindow) actionsPerDay else WEEK_ACTIONS + if (privateJet) 1 else 0
     val moralityLabel get() = when {
         morality >= 40 -> "Agente Protector"
         morality <= -40 -> "Agente Tiburón"
@@ -273,7 +286,8 @@ data class Agency(
     }
 
     companion object {
-        fun starting(name: String) = Agency(name = name, money = 15_000, reputation = 8)
+        const val WEEK_ACTIONS = 3
+        fun starting(name: String) = Agency(name = name, money = 4_000, reputation = 8)
 
         fun create(name: String, agent: AgentProfile): Agency {
             val b = agent.background

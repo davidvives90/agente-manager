@@ -2,10 +2,9 @@ package com.agentemanager.ui.negotiation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,16 +13,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentemanager.GameViewModel
 import com.agentemanager.core.engine.*
+import com.agentemanager.data.repo.GameRepository
 import com.agentemanager.ui.components.*
 import com.agentemanager.ui.theme.Palette
 import kotlin.math.log10
@@ -31,9 +33,8 @@ import kotlin.math.max
 import kotlin.math.pow
 
 /**
- * Negociación: duelo psicológico Agente ↔ Director Deportivo ↔ Jugador.
- * Cabecera con Paciencia (tensión), Apalancamiento y estilo del director; chat; tácticas de presión con su
- * probabilidad; editor de términos; y, si el club dice sí, convencer a tu propio cliente.
+ * Sala de negociación en 3 frentes: club vendedor (desbloquear la salida), club comprador (oferta y contraoferta)
+ * y jugador (satisfacción y cierre). Cuando los tres están en verde aparece «Firmar contrato y cobrar prima».
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,12 +46,8 @@ fun NegotiationScreen(vm: GameViewModel, negotiationId: Long) {
     val repo by vm.repo.collectAsStateWithLifecycle()
     var ctx by remember { mutableStateOf<NegotiationContext?>(null) }
     val s = state
-    LaunchedEffect(s?.round, s?.status, s?.patience, agency) { s?.let { ctx = vm.context(it) } }
-
-    var draft by remember { mutableStateOf<Terms?>(null) }
-    LaunchedEffect(s?.id, s?.round) { if (s != null) draft = s.lastDemand ?: s.clubOffer }
-    var showEditor by remember { mutableStateOf(true) }
-    var pendingTactic by remember { mutableStateOf<PressureTactic?>(null) }
+    LaunchedEffect(s?.round, s?.status, s?.patience, s?.buyerAgreed, s?.role, agency) { s?.let { ctx = vm.context(it) } }
+    var front by rememberSaveable { mutableIntStateOf(-1) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     val club = s?.let { clubs[it.clubId] }
@@ -59,7 +56,10 @@ fun NegotiationScreen(vm: GameViewModel, negotiationId: Long) {
             title = {
                 Column {
                     Text(ctx?.player?.fullName ?: "Negociación", style = MaterialTheme.typography.titleMedium)
-                    Text(club?.let { "${it.name} · DD ${it.directorStyle.display}" } ?: "", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    Text(
+                        (s?.let { if (it.loanDeal) "Cesión" else if (it.preContract) "Precontrato" else it.kind.display } ?: "") + (club?.let { " · ${it.name}" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+                    )
                 }
             },
             navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") } },
@@ -69,146 +69,317 @@ fun NegotiationScreen(vm: GameViewModel, negotiationId: Long) {
         val c = ctx
         val r = repo
         if (s == null || a == null || c == null || r == null) return@Column
+        val pct = r.playerOfferPct(s, c)
+        // Frente por defecto: el primero que esté sin resolver
+        val defaultFront = when {
+            s.kind == NegotiationKind.TRANSFER && !s.sellerOk -> 0
+            !s.buyerAgreed -> 1
+            else -> 2
+        }
+        val current = if (front < 0) defaultFront else front
+        val sellerName = c.currentClub?.name ?: "Club actual"
 
-        // ---------------- cabecera de estado: tensión, apalancamiento, reloj
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tag(s.kind.display.uppercase(), Palette.Blue)
-                Tag("RONDA ${s.round}", Palette.Slate)
-                Tag(s.status.display.uppercase(), when (s.status) {
-                    NegotiationStatus.AGREED -> Palette.Emerald
-                    NegotiationStatus.OPEN -> Palette.Amber
-                    NegotiationStatus.PLAYER_DECISION -> Palette.Violet
-                    else -> Palette.Red
-                })
-                if (a.isDeadlineDay) Tag("${a.hour}:00", if (a.hour >= 23) Palette.Red else Palette.Amber)
+        // ---------------- cabecera: 3 frentes
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val sellerColor = when (s.sellerStatus) {
+                SellerStatus.ACCEPTED, SellerStatus.NOT_APPLICABLE -> Palette.Emerald
+                SellerStatus.NEGOTIATING -> Palette.Amber
+                SellerStatus.BLOCKED -> Palette.Red
             }
-            StatBar("Paciencia del director (${s.directorStyle.display})", s.patience)
-            val lev = r.leverage(s, c)
-            StatBar("Tu apalancamiento", lev, 100, if (lev >= 60) Palette.Emerald else if (lev >= 35) Palette.Amber else Palette.Red)
-            if (s.kind == NegotiationKind.TRANSFER) KeyValue(
-                "Traspaso entre clubes",
-                if (s.feeFeasible) "Encaminado · ~${money(s.agreedFee)}" else "Bloqueado · piden ${money(s.sellerAsk)}",
-                if (s.feeFeasible) Palette.Emerald else Palette.Red,
-            )
-            if (s.flashOffer && s.isLive) Text("⏱ OFERTA RELÁMPAGO: tómalo o déjalo. Si contraofertas, se van a por su Plan B.", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
-            if (s.benchThreat && s.isLive) Text("⚠ Amenazan con mandarle a la grada si no hay acuerdo.", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
-            if (s.clubOffer.isTrapBonus) Text(
-                "⚠ Variables trampa: ${money(s.clubOffer.performanceBonus)} en primas con ${s.clubOffer.bonusProbability}% de cumplirse (valor real ${money(s.clubOffer.expectedBonus)}).",
-                style = MaterialTheme.typography.bodySmall, color = Palette.Amber,
-            )
+            FrontChip("Vendedor", if (s.sellerOk) "✅ ${s.sellerStatus.display}" else s.sellerStatus.display, sellerColor, current == 0, Modifier.weight(1f)) { front = 0 }
+            FrontChip("Comprador", if (s.buyerAgreed) "✅ Aceptado" else "Paciencia ${s.patience}", if (s.buyerAgreed) Palette.Emerald else if (s.patience < 30) Palette.Red else Palette.Amber, current == 1, Modifier.weight(1f)) { front = 1 }
+            FrontChip("Jugador", "$pct%" + if (pct >= 75 || s.kind == NegotiationKind.RENEWAL) " ✅" else "", if (pct >= 75 || s.kind == NegotiationKind.RENEWAL) Palette.Emerald else if (pct >= 55) Palette.Amber else Palette.Red, current == 2, Modifier.weight(1f)) { front = 2 }
+            FrontChip("Chat", "${s.messages.size}", Palette.Slate, current == 3, Modifier.weight(0.7f)) { front = 3 }
+        }
+        if (a.isDeadlineDay) Text(
+            "DEADLINE DAY · ${a.hour}:00" + if (a.hour >= 23) " · riesgo de fax" else if (a.hour >= 18) " · pánico" else "",
+            style = MaterialTheme.typography.labelSmall, color = if (a.hour >= 23) Palette.Red else Palette.Amber, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        s.messages.lastOrNull()?.let { m ->
+            Text(m.text, style = MaterialTheme.typography.bodySmall, color = toneColor(m.tone), maxLines = 2, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clickable { front = 3 })
         }
 
-        // ---------------- chat
-        val listState = rememberLazyListState()
-        LaunchedEffect(s.messages.size) { if (s.messages.isNotEmpty()) listState.animateScrollToItem(s.messages.size - 1) }
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(), state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) { items(s.messages.size) { i -> Bubble(s.messages[i], club?.name ?: "Club") } }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (current) {
+                0 -> SellerFront(vm, r, s, c, sellerName, busy) { confirm = it }
+                1 -> BuyerFront(vm, r, s, c, a, busy) { confirm = it }
+                2 -> PlayerFront(vm, r, s, c, pct, busy)
+                else -> ChatLog(s, club?.name ?: "Club")
+            }
+        }
 
-        // ---------------- panel inferior
-        when (s.status) {
-            NegotiationStatus.OPEN -> Surface(color = Palette.Surface, tonalElevation = 2.dp) {
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("TÁCTICAS DE PRESIÓN", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(PressureTactic.entries) { t ->
-                            val ok = r.tacticAvailable(s, t, c) && !busy
-                            val ch = r.tacticChance(s, t, c)
-                            AssistChip(
-                                onClick = { pendingTactic = t }, enabled = ok,
-                                label = { Text(t.display + (ch?.let { " · ${(it * 100).toInt()}%" } ?: "")) },
-                                colors = AssistChipDefaults.assistChipColors(labelColor = Palette.Amber),
+        // ---------------- barra de cierre
+        Surface(color = Palette.Surface, tonalElevation = 3.dp) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when {
+                    s.readyToSign -> {
+                        val fee = Economy.signingFee(c.club.tier, s.clubOffer.salary, s.loanDeal) + s.agreedFee * Economy.TRANSFER_INTERMEDIARY_PCT / 100
+                        Button(
+                            onClick = { vm.negotiate(s.id, AgentMove.Sign) }, enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = if (pct >= 75 || s.kind == NegotiationKind.RENEWAL) Palette.Emerald else Palette.Amber),
+                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                        ) {
+                            Text(
+                                if (pct >= 75 || s.kind == NegotiationKind.RENEWAL) "FIRMAR CONTRATO Y COBRAR PRIMA (~${money(fee)})" else "FIRMAR (el jugador duda: habrá que convencerle)",
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("TU PROPUESTA", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { draft = s.clubOffer }) { Text("Copiar su oferta") }
-                        TextButton(onClick = { showEditor = !showEditor }) { Text(if (showEditor) "Ocultar" else "Editar") }
+                    s.status == NegotiationStatus.PLAYER_DECISION -> Button(onClick = { front = 2 }, colors = ButtonDefaults.buttonColors(containerColor = Palette.Violet), modifier = Modifier.fillMaxWidth()) {
+                        Text("Convence a ${c.player.firstName} →")
                     }
-                    val d = draft
-                    if (showEditor && d != null && !s.flashOffer) {
-                        TermsEditor(d, s.clubOffer) { draft = it }
-                        Thermometer(r.greedRatio(s, d, c.player), a.lawyers)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val dd = draft ?: return@Button
-                                if (s.flashOffer) confirm = "Es una oferta relámpago: si contraofertas, retiran la oferta y van a por su Plan B." to { vm.negotiate(s.id, AgentMove.Demand(dd)) }
-                                else vm.negotiate(s.id, AgentMove.Demand(dd))
-                            },
-                            enabled = !busy && draft != null, modifier = Modifier.weight(1f),
-                        ) { Text("Enviar propuesta") }
-                        OutlinedButton(
-                            onClick = { confirm = "Aceptar: ${NegotiationEngine.describe(s.clubOffer)}. Es vinculante." to { vm.negotiate(s.id, AgentMove.AcceptOffer) } },
-                            enabled = !busy, modifier = Modifier.weight(1f),
-                        ) { Text("Aceptar su oferta") }
-                    }
-                    TextButton(
-                        onClick = { confirm = "Levantarte de la mesa cierra la negociación y enfría la relación con el club." to { vm.negotiate(s.id, AgentMove.WalkAway) } },
-                        enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Levantarse de la mesa", color = Palette.Red) }
-                }
-            }
-            NegotiationStatus.PLAYER_DECISION -> Surface(color = Palette.Surface, tonalElevation = 2.dp) {
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("El club acepta. Ahora convence a ${c.player.firstName} (${c.player.personality.display}, entorno ${c.player.environment.display.lowercase()}).", style = MaterialTheme.typography.titleSmall, color = Palette.Violet)
-                    PlayerArgument.entries.forEach { arg ->
-                        val ch = r.persuasionChance(s, arg, c)
-                        OutlinedButton(onClick = { vm.negotiate(s.id, AgentMove.Persuade(arg)) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Row {
-                                    Text(arg.display, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                    Text("${(ch * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = levelColor((ch * 100).toInt()))
-                                }
-                                Text("«${arg.pitch}»", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                            }
+                    s.isLive -> Text(
+                        when {
+                            !s.sellerOk -> "Pendiente: desbloquear la salida con $sellerName."
+                            !s.buyerAgreed -> "Pendiente: que ${c.club.name} acepte los términos."
+                            else -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = Palette.Amber,
+                    )
+                    else -> {
+                        val (txt, col) = when (s.status) {
+                            NegotiationStatus.AGREED -> "Firmado: ${NegotiationEngine.describe(s.clubOffer)}" to Palette.Emerald
+                            NegotiationStatus.BROKEN_OFF -> "El club ha roto las negociaciones." to Palette.Red
+                            NegotiationStatus.COLLAPSED -> when (s.collapseReason) {
+                                "FAX" -> "El fax no llegó a tiempo. Operación caída."
+                                "MEDICAL" -> "Reconocimiento médico fallido. Operación caída."
+                                "FFP" -> "El Fair Play Financiero impide inscribirle."
+                                else -> "La operación se ha caído en el último momento."
+                            } to Palette.Red
+                            else -> "Negociación terminada sin acuerdo." to Palette.Slate
                         }
+                        Text(txt, color = col, style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { vm.back() }, modifier = Modifier.fillMaxWidth()) { Text("Volver") }
                     }
-                    TextButton(onClick = { confirm = "Renunciar a la operación." to { vm.negotiate(s.id, AgentMove.WalkAway) } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Dejarlo estar", color = Palette.Red)
-                    }
-                }
-            }
-            else -> Surface(color = Palette.Surface) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val (txt, col) = when (s.status) {
-                        NegotiationStatus.AGREED -> "Acuerdo cerrado: ${NegotiationEngine.describe(s.clubOffer)}" to Palette.Emerald
-                        NegotiationStatus.BROKEN_OFF -> "El club ha roto las negociaciones." to Palette.Red
-                        NegotiationStatus.COLLAPSED -> when (s.collapseReason) {
-                            "FAX" -> "El fax no llegó a tiempo. Operación caída y jugador bloqueado hasta la próxima ventana."
-                            "MEDICAL" -> "Reconocimiento médico fallido. Operación caída."
-                            "FFP" -> "El Fair Play Financiero impide inscribirle. Operación caída."
-                            else -> "La operación se ha caído en el último momento."
-                        } to Palette.Red
-                        else -> "Negociación terminada sin acuerdo." to Palette.Slate
-                    }
-                    Text(txt, color = col, style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = { vm.back() }, modifier = Modifier.fillMaxWidth()) { Text("Volver") }
                 }
             }
         }
     }
-
-    pendingTactic?.let { t ->
-        val ch = ctx?.let { c -> repo?.tacticChance(state ?: return@let null, t, c) }
-        ConfirmDialog(
-            t.display,
-            t.description + (ch?.let { "\n\nProbabilidad estimada de éxito: ${(it * 100).toInt()}%." } ?: "") + "\n\nNo se puede deshacer.",
-            "Hacerlo", danger = true,
-            onConfirm = { vm.negotiate(negotiationId, AgentMove.Tactic(t)) }, onDismiss = { pendingTactic = null },
-        )
-    }
     confirm?.let { (t, act) -> ConfirmDialog("Confirmar", t, "Confirmar", danger = true, onConfirm = act, onDismiss = { confirm = null }) }
+}
+
+@Composable
+private fun FrontChip(title: String, status: String, color: Color, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier.clip(shape).background(if (selected) color.copy(alpha = 0.18f) else Palette.Surface)
+            .border(1.dp, color.copy(alpha = if (selected) 0.9f else 0.4f), shape).clickable(onClick = onClick).padding(8.dp),
+    ) {
+        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted)
+        Text(status, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1)
+    }
+}
+
+// ------------------------------------------------------------------ Frente 1: club vendedor
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SellerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState, c: NegotiationContext, seller: String, busy: Boolean, ask: (Pair<String, () -> Unit>) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (s.kind != NegotiationKind.TRANSFER) {
+            SectionCard(title = "Club actual", accent = Palette.Emerald) {
+                Text(
+                    when {
+                        s.kind == NegotiationKind.RENEWAL -> "Renovación: no hay club vendedor."
+                        s.preContract -> "Precontrato: se va libre cuando acabe su contrato. Sin traspaso. ✅"
+                        else -> "Agente libre: no hay traspaso. ✅"
+                    }, style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            return@Column
+        }
+        SectionCard(title = "Acuerdo con $seller", accent = if (s.sellerOk) Palette.Emerald else Palette.Amber) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Precio de salida", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(if (s.loanDeal) "Cesión · 0 €" else money(s.effectiveAsk), style = MaterialTheme.typography.headlineSmall, color = if (s.sellerOk) Palette.Emerald else Palette.Amber)
+                        if (s.effectiveAsk != s.sellerAsk && !s.loanDeal) Text(
+                            "  ${money(s.sellerAsk)}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, textDecoration = TextDecoration.LineThrough,
+                        )
+                    }
+                }
+                Tag((if (s.sellerOk) "✅ " else "") + s.sellerStatus.display.uppercase(), if (s.sellerOk) Palette.Emerald else if (s.sellerStatus == SellerStatus.NEGOTIATING) Palette.Amber else Palette.Red)
+            }
+            if (!s.loanDeal) {
+                KeyValue("Oferta del comprador", money(s.buyerFeeOffer), if (s.buyerFeeOffer >= s.effectiveAsk) Palette.Emerald else Palette.Amber)
+                StatBar("Cobertura del precio", ((s.buyerFeeOffer * 100) / s.effectiveAsk.coerceAtLeast(1)).toInt().coerceAtMost(100), 100, if (s.sellerOk) Palette.Emerald else Palette.Amber)
+            } else KeyValue("Opción de compra", money(s.loanBuyOption), Palette.Blue)
+            StatBar("Paciencia de $seller", s.sellerPatience)
+        }
+        if (!s.loanDeal && s.isOpen) {
+            SectionCard(title = "Desbloquear la salida") {
+                Text("Ceder % de futura venta (rebaja 15 / 30 / 45%)", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(10, 25, 40).forEach { pct ->
+                        val m = AgentMove.SellOn(pct)
+                        OutlinedButton(
+                            onClick = { vm.negotiate(s.id, m) }, enabled = !busy && r.sellerMoveAvailable(s, m, c),
+                            modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$pct%", fontWeight = FontWeight.Bold)
+                                Text(money(s.copy(sellOnOffered = pct).effectiveAsk), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                ActionRow(
+                    "Renuncia de primas del jugador", "−20%. Exige que confíe en ti (satisfacción ${c.player.agentSatisfaction}/65).",
+                    enabled = !busy && r.sellerMoveAvailable(s, AgentMove.WaiveBonus, c) && c.player.agentSatisfaction > 65,
+                ) { vm.negotiate(s.id, AgentMove.WaiveBonus) }
+                ActionRow(
+                    "Solicitar cesión (1 año)", if (r.loanAcceptable(s, c)) "0 € hoy, con opción de compra. $seller lo aceptaría." else "$seller lo ve como pieza importante: probablemente la rechace.",
+                    enabled = !busy && r.sellerMoveAvailable(s, AgentMove.RequestLoan, c),
+                ) { vm.negotiate(s.id, AgentMove.RequestLoan) }
+                ActionRow(
+                    "Forzar salida (transfer request)", "−30% de golpe, pero quema la paciencia y tu relación con $seller, y el jugador choca con su míster.",
+                    enabled = !busy && r.sellerMoveAvailable(s, AgentMove.ForceExit, c), danger = true,
+                ) { ask("${c.player.firstName} pedirá públicamente salir. $seller rebajará un 30%, pero tu relación con su directiva y la del jugador con su míster se resentirán." to { vm.negotiate(s.id, AgentMove.ForceExit) }) }
+            }
+            if (!s.sellerOk) Text(
+                "Consejo: también puedes ir a «Comprador» y pedirle que suba su oferta o rebajar el sueldo para liberar dinero.",
+                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionRow(title: String, hint: String, enabled: Boolean, danger: Boolean = false, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (danger && enabled) Palette.Red else Color.Unspecified)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Frente 2: club comprador
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BuyerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState, c: NegotiationContext, a: com.agentemanager.core.model.Agency, busy: Boolean, ask: (Pair<String, () -> Unit>) -> Unit) {
+    var draft by remember(s.id, s.round, s.buyerAgreed, s.role) { mutableStateOf(s.lastDemand ?: s.clubOffer) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionCard(title = "${c.club.name} · director ${s.directorStyle.display.lowercase()}", accent = if (s.buyerAgreed) Palette.Emerald else Palette.Amber) {
+            StatBar("Paciencia", s.patience)
+            val lev = r.leverage(s, c)
+            StatBar("Tu apalancamiento", lev, 100, if (lev >= 60) Palette.Emerald else if (lev >= 35) Palette.Amber else Palette.Red)
+            if (s.buyerAgreed) Text("✅ Han aceptado: ${NegotiationEngine.describe(s.clubOffer)}", style = MaterialTheme.typography.bodySmall, color = Palette.Emerald)
+            if (s.flashOffer && s.isLive) Text("⏱ Oferta relámpago: si contraofertas, se van a por su plan B.", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
+            if (s.benchThreat && s.isLive) Text("⚠ Amenazan con mandarle a la grada si no hay acuerdo.", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
+            if (s.clubOffer.isTrapBonus) Text("⚠ Primas trampa: ${s.clubOffer.bonusProbability}% de cobrarlas.", style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
+        }
+        if (s.kind == NegotiationKind.TRANSFER && !s.loanDeal && s.isOpen) SectionCard(title = "Traspaso que ofrece") {
+            KeyValue("Oferta actual", money(s.buyerFeeOffer), if (s.sellerOk) Palette.Emerald else Palette.Amber)
+            KeyValue("Pide el vendedor", money(s.effectiveAsk))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.negotiate(s.id, AgentMove.AskBuyerRaise) }, enabled = !busy && !s.sellerOk, modifier = Modifier.weight(1f)) { Text("Pedir que suba") }
+                OutlinedButton(onClick = { vm.negotiate(s.id, AgentMove.SalaryForFee) }, enabled = !busy && r.salaryForFeeAvailable(s, c), modifier = Modifier.weight(1f)) { Text("−10% sueldo → traspaso") }
+            }
+        }
+        if (s.isOpen) SectionCard(title = "Rol garantizado") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SquadRole.entries.forEach { role ->
+                    val credible = r.roleCredible(role, c)
+                    FilterChip(
+                        selected = s.role == role, enabled = !busy,
+                        onClick = { vm.negotiate(s.id, AgentMove.SetRole(role)) },
+                        label = { Text((if (!credible) "🔒 " else "") + role.display, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+            Text("Prometer más protagonismo compromete al club a pagar más traspaso y comisión, y gusta al jugador. Con 🔒 el director no se lo cree.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+        }
+        if (s.isOpen) {
+            SectionCard(title = "Términos personales") {
+                if (!s.flashOffer) {
+                    TermsEditor(draft, s.clubOffer) { draft = it }
+                    Thermometer(r.greedRatio(s, draft, c.player), a.lawyers)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val d = draft
+                            if (s.flashOffer) ask("Es una oferta relámpago: si contraofertas, la retiran." to { vm.negotiate(s.id, AgentMove.Demand(d)) })
+                            else vm.negotiate(s.id, AgentMove.Demand(d))
+                        },
+                        enabled = !busy, modifier = Modifier.weight(1f),
+                    ) { Text("Proponer") }
+                    OutlinedButton(
+                        onClick = { ask("Aceptar: ${NegotiationEngine.describe(s.clubOffer)}." to { vm.negotiate(s.id, AgentMove.AcceptOffer) }) },
+                        enabled = !busy && !s.buyerAgreed, modifier = Modifier.weight(1f),
+                    ) { Text("Aceptar su oferta") }
+                }
+                TextButton(onClick = { draft = s.clubOffer }) { Text("Copiar su oferta en el editor") }
+            }
+            SectionCard(title = "Tácticas de presión") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PressureTactic.entries.filter { it != PressureTactic.FORCE_TRANSFER_REQUEST }.forEach { t ->
+                        val ok = r.tacticAvailable(s, t, c) && !busy
+                        val ch = r.tacticChance(s, t, c)
+                        AssistChip(
+                            onClick = { ask("${t.display}: ${t.description}" + (ch?.let { "\n\nProbabilidad de éxito: ${(it * 100).toInt()}%." } ?: "") to { vm.negotiate(s.id, AgentMove.Tactic(t)) }) },
+                            enabled = ok, label = { Text(t.display + (ch?.let { " · ${(it * 100).toInt()}%" } ?: "")) },
+                            colors = AssistChipDefaults.assistChipColors(labelColor = Palette.Amber),
+                        )
+                    }
+                }
+            }
+            TextButton(
+                onClick = { ask("Levantarte de la mesa cierra la negociación y enfría la relación con el club." to { vm.negotiate(s.id, AgentMove.WalkAway) }) },
+                enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            ) { Text("Levantarse de la mesa", color = Palette.Red) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Frente 3: jugador
+
+@Composable
+private fun PlayerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState, c: NegotiationContext, pct: Int, busy: Boolean) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionCard(title = "${c.player.fullName} · ${c.player.personality.display}", accent = if (pct >= 75) Palette.Emerald else Palette.Amber) {
+            StatBar("Satisfacción con la oferta", pct, 100, if (pct >= 75) Palette.Emerald else if (pct >= 55) Palette.Amber else Palette.Red, "$pct% (firma sin dudar desde 75%)")
+            Text(
+                "Le influyen el salario y la prima, el prestigio del club, los minutos que tendrá (rol garantizado: ${s.role.display.lowercase()}), " +
+                    "jugar en su país y su entorno (${c.player.environment.display.lowercase()}).",
+                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+            )
+        }
+        if (s.status == NegotiationStatus.PLAYER_DECISION) {
+            Text("Elige un argumento (cada uno, una vez):", style = MaterialTheme.typography.titleSmall, color = Palette.Violet)
+            PlayerArgument.entries.forEach { arg ->
+                val ch = r.persuasionChance(s, arg, c)
+                val used = arg in s.argumentsUsed
+                OutlinedButton(onClick = { vm.negotiate(s.id, AgentMove.Persuade(arg)) }, enabled = !busy && !used, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row {
+                            Text(arg.display, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text(if (used) "usado" else "${(ch * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = levelColor((ch * 100).toInt()))
+                        }
+                        Text("«${arg.pitch}»", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    }
+                }
+            }
+        } else if (s.isLive && pct < 75 && s.kind != NegotiationKind.RENEWAL) {
+            SectionCard(title = "Cómo subir su satisfacción") {
+                Text("• Pide más salario o prima de fichaje en «Comprador».", style = MaterialTheme.typography.bodySmall)
+                Text("• Garantízale un rol mayor (titular o estrella).", style = MaterialTheme.typography.bodySmall)
+                Text("• O firma igualmente e intenta convencerle con un argumento.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatLog(s: NegotiationState, clubName: String) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(s.messages.size) { if (s.messages.isNotEmpty()) listState.scrollToItem(s.messages.size - 1) }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(s.messages.size) { i -> Bubble(s.messages[i], clubName) }
+    }
 }
 
 @Composable
@@ -260,7 +431,7 @@ private fun TermsEditor(t: Terms, offer: Terms, onChange: (Terms) -> Unit) {
         if (t.performanceBonus > 0) IntStepper("Probabilidad realista de primas", t.bonusProbability, offer.bonusProbability, 5, 95, suffix = "%", step = 5) { onChange(t.copy(bonusProbability = it)) }
         MoneyStepper("Cláusula de rescisión", t.releaseClause, offer.releaseClause, lowerIsBetter = true) { onChange(t.copy(releaseClause = it)) }
         IntStepper("% futura venta", t.sellOnPct, offer.sellOnPct, 0, 30, suffix = "%") { onChange(t.copy(sellOnPct = it)) }
-        IntStepper("Comisión agente", t.agentFeePct, offer.agentFeePct, 0, 15, suffix = "%") { onChange(t.copy(agentFeePct = it)) }
+        IntStepper("Tu comisión", t.agentFeePct, offer.agentFeePct, 5, 15, suffix = "%") { onChange(t.copy(agentFeePct = it)) }
         MoneyStepper("Comisión oculta", t.hiddenCommission, offer.hiddenCommission, danger = true) { onChange(t.copy(hiddenCommission = it)) }
     }
 }

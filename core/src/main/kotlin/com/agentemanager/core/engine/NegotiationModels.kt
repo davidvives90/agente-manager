@@ -136,6 +136,28 @@ enum class PlayerArgument(val display: String, val pitch: String) {
     TRUST_ME("Confía en mí", "Llevo años cuidándote. Sé lo que hago."),
 }
 
+/** Rol garantizado en plantilla: prometer más protagonismo compromete más al club comprador. */
+enum class SquadRole(
+    val display: String,
+    /** CA mínima respecto al nivel de la plantilla para que el club se lo crea */
+    val caMargin: Int,
+    /** Cuánto sube lo máximo que pagaría de traspaso */
+    val feeBoost: Double,
+    /** Puntos extra de comisión que acepta */
+    val agentFeeBonus: Int,
+    /** Efecto en la satisfacción del jugador con la oferta */
+    val playerAppeal: Double,
+) {
+    PROSPECT("Promesa / Rotación", -999, 0.0, 0, -0.04),
+    STARTER("Titular habitual", -8, 0.12, 1, 0.08),
+    STAR("Estrella", 8, 0.25, 2, 0.15),
+}
+
+/** Estado del frente con el club vendedor. */
+enum class SellerStatus(val display: String) {
+    NOT_APPLICABLE("No aplica"), BLOCKED("Bloqueado"), NEGOTIATING("En negociación"), ACCEPTED("Aceptado"),
+}
+
 data class NegotiationState(
     val id: Long,
     val kind: NegotiationKind,
@@ -185,9 +207,47 @@ data class NegotiationState(
     val moralityDelta: Int = 0,
     val favorsDirectorDelta: Int = 0,
     val favorsPressDelta: Int = 0,
+    // ---- Frente 1: club vendedor
+    /** % de futura venta cedido al club vendedor (0, 10, 25, 40) */
+    val sellOnOffered: Int = 0,
+    /** El jugador renuncia a sus primas pendientes (−20% del precio) */
+    val bonusWaived: Boolean = false,
+    /** Cesión de 1 año en lugar de traspaso */
+    val loanDeal: Boolean = false,
+    val loanBuyOption: Long = 0,
+    /** Transfer request: −30% del precio, a costa de la relación con el vendedor */
+    val transferRequested: Boolean = false,
+    /** Paciencia del club vendedor 0..100 */
+    val sellerPatience: Int = 100,
+    // ---- Frente 2: club comprador
+    /** Traspaso que ofrece ahora mismo el comprador */
+    val buyerFeeOffer: Long = 0,
+    val role: SquadRole = SquadRole.PROSPECT,
+    /** El comprador ha aceptado los términos personales */
+    val buyerAgreed: Boolean = false,
+    // ---- Frente 3: jugador
+    val argumentsUsed: Set<PlayerArgument> = emptySet(),
+    /** Precontrato (Bosman): se incorpora al acabar su contrato actual */
+    val preContract: Boolean = false,
 ) {
-    val feeFeasible get() = kind != NegotiationKind.TRANSFER || buyerMaxFee >= sellerAsk
-    val agreedFee: Long get() = if (kind == NegotiationKind.TRANSFER && feeFeasible) (sellerAsk + buyerMaxFee) / 2 else 0
+    /** Precio de salida exigido tras las concesiones. */
+    val effectiveAsk: Long get() = if (kind != NegotiationKind.TRANSFER || loanDeal) 0 else
+        (sellerAsk * (1 - sellOnCut(sellOnOffered)) * (if (bonusWaived) 0.8 else 1.0) * (if (transferRequested) 0.7 else 1.0)).toLong()
+    val sellerStatus: SellerStatus get() = when {
+        kind != NegotiationKind.TRANSFER -> SellerStatus.NOT_APPLICABLE
+        loanDeal || buyerFeeOffer >= effectiveAsk -> SellerStatus.ACCEPTED
+        sellOnOffered > 0 || bonusWaived || transferRequested || buyerFeeOffer >= effectiveAsk * 0.7 -> SellerStatus.NEGOTIATING
+        else -> SellerStatus.BLOCKED
+    }
+    val sellerOk get() = sellerStatus == SellerStatus.ACCEPTED || sellerStatus == SellerStatus.NOT_APPLICABLE
+    val feeFeasible get() = sellerOk
+    /** Traspaso que se paga al firmar: el precio exigido (el comprador ya ofrece al menos eso). */
+    val agreedFee: Long get() = if (kind == NegotiationKind.TRANSFER && !loanDeal && sellerOk) effectiveAsk else 0
+    val readyToSign get() = status == NegotiationStatus.OPEN && sellerOk && buyerAgreed
+
+    companion object {
+        fun sellOnCut(pct: Int) = when { pct >= 40 -> 0.45; pct >= 25 -> 0.30; pct >= 10 -> 0.15; else -> 0.0 }
+    }
     val isOpen get() = status == NegotiationStatus.OPEN
     val isLive get() = status.isLive
 }
@@ -198,4 +258,15 @@ sealed interface AgentMove {
     data object WalkAway : AgentMove
     data class Tactic(val tactic: PressureTactic) : AgentMove
     data class Persuade(val argument: PlayerArgument) : AgentMove
+    // Frente 1: club vendedor
+    data class SellOn(val pct: Int) : AgentMove
+    data object WaiveBonus : AgentMove
+    data object RequestLoan : AgentMove
+    data object ForceExit : AgentMove
+    // Frente 2: club comprador
+    data object AskBuyerRaise : AgentMove
+    data object SalaryForFee : AgentMove
+    data class SetRole(val role: SquadRole) : AgentMove
+    // Frente 3: cierre
+    data object Sign : AgentMove
 }

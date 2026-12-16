@@ -9,7 +9,7 @@ object Economy {
     const val TRANSFER_INTERMEDIARY_PCT = 5
     /** % base de derechos de imagen (ver MarketingEngine.imageRightsPct) */
     const val IMAGE_RIGHTS_PCT = 15
-    const val TUTOR_WEEKLY = 1_000L
+    const val TUTOR_WEEKLY = 250L
     const val LOAN_WEEKLY_INTEREST = 0.01
 
     data class DealSettlement(
@@ -19,25 +19,43 @@ object Economy {
         val hiddenCommission: Long,
         val fee: Long,
         val summary: String,
+        /** Prima de firma inmediata para la agencia */
+        val signingFee: Long = 0,
     )
 
-    fun settle(state: NegotiationState, agency: Agency? = null): DealSettlement {
+    /**
+     * Prima de firma inmediata para la agencia: 600–3.000 € en divisiones bajas, mucho más arriba.
+     * Escala con el salario pactado. Las cesiones cobran la mitad.
+     */
+    fun signingFee(clubTier: Int, salary: Long, loan: Boolean = false): Long {
+        val (min, max) = when (clubTier) { 4 -> 600L to 1_500L; 3 -> 1_000L to 3_000L; 2 -> 5_000L to 15_000L; else -> 20_000L to 100_000L }
+        val fee = (salary * 0.08).roundToLong().coerceIn(min, max)
+        return if (loan) fee / 2 else fee
+    }
+
+    fun settle(state: NegotiationState, agency: Agency? = null, clubTier: Int? = null): DealSettlement {
         val t = state.clubOffer
         val fee = state.agreedFee
         val financeSkill = 1.0 + (agency?.agent?.background?.finance ?: 0.0) * 0.5
         val transferCommission = (fee * TRANSFER_INTERMEDIARY_PCT / 100.0 * financeSkill).roundToLong()
         val salaryCommission = t.salary * t.agentFeePct / 100
         val hidden = t.hiddenCommission
-        val total = transferCommission + salaryCommission + hidden
+        val tier = clubTier ?: 4
+        val signing = signingFee(tier, t.salary, state.loanDeal)
+        // La comisión sobre el salario se cobra mes a mes (ver monthlyClientCommission); al firmar entra la prima
+        val total = transferCommission + signing + hidden
         val summary = buildString {
-            append("Ingresos agencia: ${NegotiationEngine.money(total)}")
+            append("Ingresos agencia: ${NegotiationEngine.money(total)} (prima de firma ${NegotiationEngine.money(signing)})")
             if (fee > 0) append(" (traspaso ${NegotiationEngine.money(fee)} → ${NegotiationEngine.money(transferCommission)})")
             if (hidden > 0) append(" · incluye pago oculto")
         }
-        return DealSettlement(total, transferCommission, salaryCommission, hidden, fee, summary)
+        return DealSettlement(total, transferCommission, salaryCommission, hidden, fee, summary, signing)
     }
 
     /** Comisión anual que se cobra a cada cliente al final de temporada. */
+    /** Comisión sobre el salario que entra cada 4 semanas de temporada (8 pagos al año). */
+    fun monthlyClientCommission(p: Player): Long = yearlyClientCommission(p) / 8
+
     fun yearlyClientCommission(p: Player): Long = if (p.isClient && !p.retired) p.salary * p.agentFeePct / 100 else 0
 
     // ---- Mejoras
@@ -105,6 +123,8 @@ object Economy {
         if (a.morality <= -40 && (p.personality == Personality.MERCENARY || p.environment == Environment.TOXIC)) base += 0.1
         if (p.personality == Personality.BUSINESSMAN) base += (a.money / 1_000_000.0).coerceAtMost(0.15) - 0.05
         if (p.rivalAgencyId != null) base -= 0.25
+        // Promesas que has visto en persona (torneos, seguimiento) confían más en ti
+        if (p.shortlisted && p.scoutKnowledge >= 20) base += 0.15
         return base.coerceIn(0.05, 0.95)
     }
 

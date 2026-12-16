@@ -1,25 +1,33 @@
 package com.agentemanager.ui.players
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agentemanager.GameViewModel
 import com.agentemanager.Screen
+import com.agentemanager.Tab
+import com.agentemanager.core.engine.Economy
 import com.agentemanager.core.engine.MarketingEngine
 import com.agentemanager.core.engine.ScoutReport
 import com.agentemanager.core.engine.ScoutingEngine
 import com.agentemanager.core.model.*
+import com.agentemanager.data.repo.GameRepository
 import com.agentemanager.ui.components.*
 import com.agentemanager.ui.theme.Palette
 
@@ -30,71 +38,180 @@ fun envColor(e: Environment) = when (e) {
     Environment.TOXIC -> Palette.Red
 }
 
+// ------------------------------------------------------------------ lenguaje natural para los multiplicadores
+
+/** Traduce un multiplicador (1.0 = normal) a palabras y a un valor 0..100 para la barra. */
+private fun multLabel(v: Double, low: String = "Baja", normal: String = "Normal", high: String = "Alta"): Pair<String, Int> = when {
+    v >= 1.25 -> "Muy ${high.lowercase()}" to 95
+    v >= 1.1 -> high to 75
+    v > 0.9 -> normal to 50
+    v > 0.7 -> low to 30
+    else -> "Muy ${low.lowercase()}" to 10
+}
+
+/** Valores −1..+1 (lealtad, gusto por el extranjero…). */
+private fun signedLabel(v: Double, low: String, high: String): Pair<String, Int> = when {
+    v >= 0.6 -> "Muy ${high.lowercase()}" to 95
+    v >= 0.2 -> high to 72
+    v > -0.2 -> "Normal" to 50
+    v > -0.6 -> low to 28
+    else -> "Muy ${low.lowercase()}" to 8
+}
+
+private fun attr20(v: Int): Pair<String, Int> = when {
+    v >= 16 -> "Muy alta" to 90
+    v >= 12 -> "Alta" to 70
+    v >= 8 -> "Normal" to 50
+    v >= 5 -> "Baja" to 30
+    else -> "Muy baja" to 12
+}
+
+@Composable
+private fun TraitBar(label: String, value: Pair<String, Int>, goodHigh: Boolean = true) {
+    val color = levelColor(if (goodHigh) value.second else 100 - value.second)
+    StatBar(label, value.second, 100, color, value.first)
+}
+
+// ------------------------------------------------------------------ Cartera
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ClientRow(p: Player, club: Club?, load: Int, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(p.fullName, style = MaterialTheme.typography.titleSmall)
-            Text(
-                "${p.position.short} · ${p.age} años · ${club?.name ?: "Sin equipo"} · ${p.personality.display}",
-                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                Tag(p.environment.display.uppercase(), envColor(p.environment))
-                if (p.injuredWeeks > 0) Tag("LESIÓN ${p.injuredWeeks}s", Palette.Red)
-                if (p.frozen) Tag("GRADA", Palette.Red)
-                if (p.clubId == null) Tag("LIBRE", Palette.Amber)
-                else if (p.contractYearsLeft <= 1) Tag("CONTRATO ${p.contractYearsLeft}a", Palette.Amber)
-                Tag("FORMA ${p.form}", levelColor(p.form))
-                Tag("MORAL ${p.morale}", levelColor(p.morale))
-                if (p.agentSatisfaction < 40) Tag("QUIERE IRSE", Palette.Red)
-                if (load > p.personality.mediaLoadCap) Tag("SOBRECARGA MEDIÁTICA", Palette.Amber)
-                if (p.calledUp) Tag("SELECCIÓN", Palette.Violet)
+fun ClientCard(p: Player, club: Club?, report: ScoutReport, load: Int, onMove: () -> Unit, onManage: () -> Unit) {
+    SectionCard(onClick = onManage) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(p.fullName, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "${p.age} años · ${p.position.short} · " + (club?.let { "${it.name} · ${it.tier}ª Div." } ?: "Sin equipo") + if (p.onLoan) " · cedido" else "",
+                    style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("CA ${p.ca}", style = MaterialTheme.typography.titleMedium, color = Palette.Emerald)
+                Text("PA ${report.pa}", style = MaterialTheme.typography.labelMedium, color = Palette.Blue)
             }
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("${p.ca}", style = MaterialTheme.typography.titleMedium, color = Palette.Emerald)
-            Text("✦ ${p.charisma}", style = MaterialTheme.typography.labelMedium, color = Palette.Violet)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.weight(1f)) { StatBar("Moral", p.morale) }
+            Box(Modifier.weight(1f)) { StatBar("Forma", p.form) }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (p.injuredWeeks > 0) Tag("LESIÓN ${p.injuredWeeks} SEM", Palette.Red)
+            if (p.frozen) Tag("EN LA GRADA", Palette.Red)
+            if (p.clubId == null) Tag("SIN EQUIPO", Palette.Amber)
+            else if (p.contractYearsLeft <= 1 && p.preContractClubId == null) Tag("ÚLTIMO AÑO", Palette.Amber)
+            if (p.preContractClubId != null) Tag("PRECONTRATO", Palette.Emerald)
+            if (p.agentSatisfaction < 40) Tag("DESCONTENTO CONTIGO", Palette.Red)
+            if (load > p.personality.mediaLoadCap) Tag("SOBRECARGA MEDIÁTICA", Palette.Amber)
+            if (p.environment == Environment.TOXIC) Tag("ENTORNO TÓXICO", Palette.Red)
+            if (p.calledUp) Tag("SELECCIÓN", Palette.Violet)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onMove, modifier = Modifier.weight(1f)) { Text("Negociar / Mover") }
+            OutlinedButton(onClick = onManage, modifier = Modifier.weight(1f)) { Text("Gestionar") }
         }
     }
 }
 
-/** Cartera: lista de representados con indicadores rápidos. */
+/** Cartera: tarjetas con acciones directas y hueco para captar. */
 @Composable
 fun ClientsScreen(vm: GameViewModel) {
     val clients by vm.clients.collectAsStateWithLifecycle()
     val clubs by vm.clubs.collectAsStateWithLifecycle()
     val agency by vm.agency.collectAsStateWithLifecycle()
     val sponsors by vm.sponsors.collectAsStateWithLifecycle()
+    val a = agency ?: return
     val loads = sponsors.groupBy { it.playerId }.mapValues { (_, l) -> MarketingEngine.weeklyLoad(l) }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var moving by remember { mutableStateOf<Player?>(null) }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("Cartera", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "${clients.size}/${agency?.maxClients ?: 0} plazas · valor total ${money(clients.sumOf { it.marketValue })}",
-                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-            )
-        }
-        if (clients.isEmpty()) item {
-            SectionCard(title = "Sin clientes", accent = Palette.Amber) {
-                EmptyHint("No representas a nadie. Ve a Mercado: los torneos juveniles y los libres son baratos, y los amateurs firman gratis.")
-            }
+            Text("Cartera · ${clients.size}/${a.maxClients}", style = MaterialTheme.typography.headlineSmall)
+            Text("Valor total ${money(clients.sumOf { it.marketValue })} · comisión cada 4 semanas ${money(clients.sumOf { Economy.monthlyClientCommission(it) })}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
         }
         items(clients, key = { it.id }) { p ->
-            SectionCard { ClientRow(p, clubs[p.clubId], loads[p.id] ?: 0) { vm.open(Screen.PlayerDetail(p.id)) } }
+            ClientCard(
+                p, clubs[p.clubId], ScoutingEngine.report(p, a), loads[p.id] ?: 0,
+                onMove = { moving = p }, onManage = { vm.open(Screen.PlayerDetail(p.id)) },
+            )
+        }
+        if (clients.size < a.maxClients) item {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .border(1.5.dp, Palette.Emerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .clickable { vm.tab(Tab.MARKET) }.padding(22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("+ Captar nuevo futbolista", style = MaterialTheme.typography.titleMedium, color = Palette.Emerald)
+                    Text("${a.maxClients - clients.size} plazas libres · juveniles, libres y torneos sub-19", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, textAlign = TextAlign.Center)
+                }
+            }
         }
     }
+    moving?.let { p -> MoveDialog(vm, p, a, onDismiss = { moving = null }) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+// ------------------------------------------------------------------ Ofrecer / mover
+
+@Composable
+fun MoveDialog(vm: GameViewModel, p: Player, a: Agency, onDismiss: () -> Unit) {
+    val repo by vm.repo.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val (kind, why) = repo?.offerMode(p, a) ?: (null to "")
+    var list by remember { mutableStateOf<List<GameRepository.ClubOption>?>(null) }
+    LaunchedEffect(p.id, kind) { if (kind != null) list = vm.suitableClubs(p) }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Palette.Surface,
+        title = { Text("Mover a ${p.lastName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(why, style = MaterialTheme.typography.bodySmall, color = if (kind != null) Palette.Emerald else Palette.Amber)
+                if (p.clubId != null && p.contractYearsLeft <= 2) OutlinedButton(onClick = { onDismiss(); vm.startRenewal(p.id) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Renovar con su club")
+                }
+                if (kind != null) {
+                    Text(if (a.phase.isWindow) "Elige destino (también puedes pedir una cesión dentro de la negociación):" else "Elige destino:", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted)
+                    val l = list
+                    if (l == null) CircularProgressIndicator(color = Palette.Emerald)
+                    else LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                        items(l, key = { it.club.id }) { o ->
+                            val c = o.club
+                            val blocked = c.vetoesAgent || (!a.office.topClubsAccess && c.prestige >= 80)
+                            Row(
+                                Modifier.fillMaxWidth().clickable(enabled = !blocked && !busy) { onDismiss(); vm.offerPlayer(p.id, c.id) }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name, style = MaterialTheme.typography.titleSmall, color = if (blocked) Palette.TextMuted else Palette.TextPrimary)
+                                    Text(
+                                        "${c.country.display} · ${c.tier}ª · director ${c.directorStyle.display.lowercase()}" + when {
+                                            c.vetoesAgent -> " · te tiene vetado"
+                                            !a.office.topClubsAccess && c.prestige >= 80 -> " · no atiende a una cafetería"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.bodySmall, color = if (blocked) Palette.Red else Palette.TextMuted,
+                                    )
+                                }
+                                if (o.injuryNeed) Tag("BAJA EN SU PUESTO", Palette.Emerald)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}
+
+// ------------------------------------------------------------------ Ficha
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerDetailScreen(vm: GameViewModel, playerId: Long) {
     val clients by vm.clients.collectAsStateWithLifecycle()
     val clubs by vm.clubs.collectAsStateWithLifecycle()
     val agency by vm.agency.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val allSponsors by vm.sponsors.collectAsStateWithLifecycle()
     var p by remember { mutableStateOf<Player?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(playerId, clients, refresh, busy) { if (!busy) p = vm.player(playerId) }
@@ -102,133 +219,211 @@ fun PlayerDetailScreen(vm: GameViewModel, playerId: Long) {
     val player = p ?: return
     val club = clubs[player.clubId]
     val report = remember(player, a) { ScoutingEngine.report(player, a) }
-    val deals = allSponsors.filter { it.playerId == player.id }
-
-    var picker by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
-    var poachFee by remember { mutableFloatStateOf(6f) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(player.fullName) },
+            title = {
+                Column {
+                    Text(player.fullName, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${player.age} años · ${player.position.display} · ${club?.let { "${it.name} (${it.tier}ª)" } ?: "Sin equipo"}",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+                    )
+                }
+            },
             navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.Background),
         )
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionCard(title = "Ficha") {
-                Text("${player.position.display} · ${player.age} años · ${player.country.display}", style = MaterialTheme.typography.bodyMedium)
-                Text(club?.let { "${it.name} (${it.tier}ª div.)" } ?: "Sin equipo", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                if (player.isClient) {
-                    StatBar("Calidad actual (CA)", player.ca, 200, Palette.Emerald)
-                    RangeBar("Potencial estimado (PA)", report.pa.low, report.pa.high)
-                    if (player.traitKnown && player.trait != HiddenTrait.NONE) Tag(player.trait.display.uppercase(), Palette.Amber)
-                } else ScoutBlock(report)
-                KeyValue("Valor de mercado", money(player.marketValue), Palette.Emerald)
-                if (player.clubId != null) {
-                    KeyValue("Salario", money(player.salary) + "/año")
-                    KeyValue("Contrato", "${player.contractYearsLeft} años")
-                    if (player.releaseClause > 0) KeyValue("Cláusula", money(player.releaseClause))
-                }
-                if (player.isClient) KeyValue("Tu comisión", "${player.agentFeePct}%")
+        if (!player.isClient) {
+            ScoutingDetail(vm, player, club, report, a, busy) { refresh++ }
+            return@Column
+        }
+        TabRow(selectedTabIndex = tab, containerColor = Palette.Background, contentColor = Palette.Emerald) {
+            listOf("Contrato y mercado", "Psicología", "Carrera").forEachIndexed { i, t ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, style = MaterialTheme.typography.labelSmall) })
             }
+        }
+        when (tab) {
+            0 -> ContractTab(vm, player, club, report, a, busy)
+            1 -> PsychologyTab(vm, player, a, busy)
+            else -> CareerTab(vm, player, clubs)
+        }
+    }
+}
 
-            SectionCard(title = "Personalidad · ${player.personality.display}", accent = Palette.Violet) {
-                Text(player.personality.description, style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val pe = player.personality
-                    Tag("ENTRENO ×${"%.2f".format(pe.training)}", Palette.Slate)
-                    Tag("MARKETING ×${"%.2f".format(pe.marketing)}", Palette.Slate)
-                    Tag("LEALTAD ×${"%.2f".format(pe.loyalty)}", Palette.Slate)
-                    Tag("CRISIS ×${"%.2f".format(pe.crisisRisk)}", Palette.Slate)
-                    Tag("SUELDO ×${"%.2f".format(pe.salaryDemand)}", Palette.Slate)
-                }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ContractTab(vm: GameViewModel, p: Player, club: Club?, report: ScoutReport, a: Agency, busy: Boolean) {
+    val allSponsors by vm.sponsors.collectAsStateWithLifecycle()
+    val deals = allSponsors.filter { it.playerId == p.id }
+    var moving by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Acciones principales arriba
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { moving = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(if (a.phase.isWindow) "Ofrecer / Cesión" else "Ofrecer a clubes") }
+            OutlinedButton(onClick = { vm.startRenewal(p.id) }, enabled = !busy && p.clubId != null && p.contractYearsLeft <= 2, modifier = Modifier.weight(1f)) { Text("Renovar") }
+        }
+        OutlinedButton(onClick = { vm.searchSponsor(p.id) }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) { Text("Buscar patrocinador") }
+
+        SectionCard(title = "Contrato") {
+            StatBar("Calidad actual (CA)", p.ca, 200, Palette.Emerald)
+            RangeBar("Potencial estimado (PA)", report.pa.low, report.pa.high)
+            KeyValue("Valor de mercado", money(p.marketValue), Palette.Emerald)
+            if (p.clubId != null) {
+                KeyValue("Salario", money(p.salary) + "/año")
+                KeyValue("Contrato", "${p.contractYearsLeft} año${if (p.contractYearsLeft == 1) "" else "s"}")
+                if (p.releaseClause > 0) KeyValue("Cláusula", money(p.releaseClause))
             }
+            if (p.onLoan) KeyValue("Cesión", "vuelve a ${vm.clubs.value[p.loanParentClubId]?.name ?: "su club"}" + if (p.loanBuyOption > 0) " · opción ${money(p.loanBuyOption)}" else "", Palette.Blue)
+            p.preContractClubId?.let { KeyValue("Precontrato", "${vm.clubs.value[it]?.name} · ${money(p.preContractSalary)}/año", Palette.Emerald) }
+            KeyValue("Tu comisión", "${p.agentFeePct}% · ${money(Economy.monthlyClientCommission(p))} cada 4 semanas", Palette.Emerald)
+        }
 
-            SectionCard(title = "Entorno · ${player.environment.display}", accent = envColor(player.environment)) {
-                Text(player.environment.description, style = MaterialTheme.typography.bodySmall)
-                if (player.isClient) {
-                    StatBar("Moral", player.morale); StatBar("Forma", player.form)
-                    StatBar("Relación con el míster", player.coachRelation); StatBar("Satisfacción contigo", player.agentSatisfaction)
-                    if (player.isolatedWeeks > 0) Tag("AISLADO ${player.isolatedWeeks} SEMANAS", Palette.Blue)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (player.hasTutor) OutlinedButton(onClick = { vm.setTutor(player.id, false) }, enabled = !busy) { Text("Quitar tutor") }
-                        else OutlinedButton(onClick = { vm.setTutor(player.id, true) }, enabled = !busy) { Text("Poner tutor (1k/sem)") }
-                        if (player.environment == Environment.TOXIC || player.environment == Environment.SOLITARY)
-                            OutlinedButton(onClick = { confirm = "Aislarle de su entorno 10 semanas cuesta 8.000 € y baja algo su moral." to { vm.isolate(player.id) } }, enabled = !busy) { Text("Aislar del entorno") }
+        SectionCard(title = "Patrocinios · carisma ${p.charisma}", accent = Palette.Violet) {
+            val load = MarketingEngine.weeklyLoad(deals)
+            StatBar("Carga mediática", load, p.personality.mediaLoadCap.coerceAtLeast(1) * 2,
+                if (load > p.personality.mediaLoadCap) Palette.Red else Palette.Emerald, "$load h de ${p.personality.mediaLoadCap} h tolerables")
+            if (deals.isEmpty()) EmptyHint("Sin contratos. Usa «Buscar patrocinador».")
+            deals.forEach { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${d.brand} · ${d.category.display}", style = MaterialTheme.typography.titleSmall)
+                        Text("${money(d.annualValue)}/año · ${d.yearsLeft} años · ${d.weeklyHours} h/sem", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
                     }
-                }
-            }
-
-            if (player.isClient) {
-                SectionCard(title = "Imagen y patrocinios · carisma ${player.charisma}", accent = Palette.Violet) {
-                    StatBar("Atractivo mediático", player.charisma, 100, Palette.Violet)
-                    val load = MarketingEngine.weeklyLoad(deals)
-                    StatBar("Carga mediática semanal", load, player.personality.mediaLoadCap.coerceAtLeast(1) * 2,
-                        if (load > player.personality.mediaLoadCap) Palette.Red else Palette.Emerald, "$load h / ${player.personality.mediaLoadCap} h")
-                    if (load > player.personality.mediaLoadCap) Text("Más preocupado por su marca que por el balón: pierde forma cada semana.", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
-                    if (deals.isEmpty()) EmptyHint("Sin contratos. Llegan ofertas según su carisma y división.")
-                    deals.forEach { d ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${d.brand} · ${d.category.display}", style = MaterialTheme.typography.titleSmall)
-                                Text("${money(d.annualValue)}/año · ${d.yearsLeft} años · ${d.weeklyHours} h/sem${if (d.moralClause) " · cláusula moral" else ""}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                            }
-                            TextButton(onClick = { confirm = "¿Rescindir el contrato con ${d.brand}? Se pierde el dinero restante." to { vm.cancelSponsor(d) } }) { Text("Rescindir", color = Palette.Red) }
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { vm.pressExclusive(player.id) }, enabled = !busy) { Text("Dar exclusiva real (+favor prensa)") }
-                        if (a.favorsPress > 0) OutlinedButton(onClick = { vm.usePressFavor(player.id) }, enabled = !busy) { Text("Pedir artículo favorable") }
-                    }
-                }
-
-                SectionCard(title = "Temporada") {
-                    KeyValue("Minutos", "${player.seasonMinutes}")
-                    KeyValue("Goles", "${player.seasonGoals}")
-                    KeyValue("Cliente desde", "Temporada ${player.clientSinceSeason}")
-                    KeyValue("Veces vendido por tu agencia", "${player.timesSoldByAgency}")
-                    if (a.favorsCoach > 0) OutlinedButton(onClick = { vm.useCoachFavor(player.id) }, enabled = !busy) { Text("Gastar favor: pedir minutos al míster") }
-                }
-
-                SectionCard(title = "Acciones") {
-                    if (a.phase.isWindow) Button(onClick = { picker = true }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (player.clubId == null) "Buscarle equipo" else "Ofrecerlo a otro club")
-                    }
-                    if (player.clubId != null && player.contractYearsLeft <= 2)
-                        OutlinedButton(onClick = { vm.startRenewal(player.id) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Negociar renovación") }
-                    TextButton(onClick = { confirm = "¿Dejar de representar a ${player.fullName}? Pierdes su comisión y algo de reputación." to { vm.releaseClient(player.id) } }) {
-                        Text("Desvincular cliente", color = Palette.Red)
-                    }
-                }
-            } else {
-                SectionCard(title = "Captación") {
-                    val rivalId = player.rivalAgencyId
-                    if (rivalId == null) {
-                        Button(onClick = { vm.recruit(player.id) }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) { Text("Ofrecerle representación") }
-                    } else {
-                        Text("Tiene agente (agencia rival). Satisfacción con él: ${player.agentSatisfaction}", style = MaterialTheme.typography.bodySmall, color = if (player.agentSatisfaction < 40) Palette.Emerald else Palette.TextMuted)
-                        Text("Comisión que le ofreces: ${poachFee.toInt()}%", style = MaterialTheme.typography.titleSmall)
-                        Slider(poachFee, { poachFee = it }, valueRange = 2f..10f, steps = 7)
-                        Button(
-                            onClick = { confirm = "Poaching: intentar que rompa con su agente por un ${poachFee.toInt()}% de comisión. La agencia rival se enterará." to { vm.poach(player.id, poachFee.toInt()) } },
-                            enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Intentar robarlo") }
-                    }
-                    OutlinedButton(onClick = { vm.follow(player.id); refresh++ }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) {
-                        Text("Mandar ojeador (${money(ScoutingEngine.followCost(player, club?.tier, a))})")
-                    }
-                    OutlinedButton(onClick = { vm.toggleShortlist(player.id); refresh++ }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (player.shortlisted) "Quitar de mi lista" else "Añadir a mi lista")
-                    }
+                    TextButton(onClick = { confirm = "¿Rescindir el contrato con ${d.brand}?" to { vm.cancelSponsor(d) } }) { Text("Rescindir", color = Palette.Red) }
                 }
             }
         }
+        TextButton(onClick = { confirm = "¿Dejar de representar a ${p.fullName}? Pierdes su comisión y algo de reputación." to { vm.releaseClient(p.id) } }) {
+            Text("Desvincular cliente", color = Palette.Red)
+        }
     }
-
-    if (picker) ClubPicker(vm, player, onDismiss = { picker = false })
+    if (moving) MoveDialog(vm, p, a, onDismiss = { moving = false })
     confirm?.let { (t, act) -> ConfirmDialog("Confirmar", t, "Confirmar", danger = true, onConfirm = act, onDismiss = { confirm = null }) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PsychologyTab(vm: GameViewModel, p: Player, a: Agency, busy: Boolean) {
+    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val pe = p.personality
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (p.hasTutor) OutlinedButton(onClick = { vm.setTutor(p.id, false) }, enabled = !busy) { Text("Quitar tutor") }
+            else Button(onClick = { vm.setTutor(p.id, true) }, enabled = !busy) { Text("Asignar tutor (${Economy.TUTOR_WEEKLY} €/sem)") }
+            OutlinedButton(onClick = { vm.individualTalk(p.id) }, enabled = !busy && a.actionAvailable) { Text("Charla individual") }
+            OutlinedButton(onClick = { vm.pressExclusive(p.id) }, enabled = !busy && a.actionAvailable) { Text("Filtrar a prensa") }
+            if (a.favorsCoach > 0) OutlinedButton(onClick = { vm.useCoachFavor(p.id) }, enabled = !busy) { Text("Pedir minutos al míster") }
+            if (p.environment == Environment.TOXIC || p.environment == Environment.SOLITARY)
+                OutlinedButton(onClick = { confirm = "Aislarle de su entorno 10 semanas cuesta 8.000 € y baja algo su moral." to { vm.isolate(p.id) } }, enabled = !busy) { Text("Aislar del entorno") }
+        }
+        SectionCard(title = "Estado") {
+            StatBar("Moral", p.morale); StatBar("Forma", p.form)
+            StatBar("Relación con el míster", p.coachRelation); StatBar("Confianza en ti", p.agentSatisfaction)
+        }
+        SectionCard(title = "Personalidad: ${pe.display}", accent = Palette.Violet) {
+            Text(pe.description, style = MaterialTheme.typography.bodySmall)
+            TraitBar("Entrenamiento", multLabel(pe.training, "Flojo", "Normal", "Intenso"))
+            TraitBar("Fidelidad al club", signedLabel(pe.loyalty, "Baja", "Alta"))
+            TraitBar("Ambición", attr20(p.ambition))
+            TraitBar("Profesionalidad", attr20(p.professionalism))
+            TraitBar("Tirón comercial", multLabel(pe.marketing, "Bajo", "Normal", "Alto"))
+            TraitBar("Riesgo de polémicas", multLabel(pe.crisisRisk, "Bajo", "Normal", "Alto"), goodHigh = false)
+            TraitBar("Exigencia salarial", multLabel(pe.salaryDemand, "Baja", "Normal", "Alta"), goodHigh = false)
+            TraitBar("Ganas de jugar fuera", signedLabel(pe.abroad, "Pocas", "Muchas"))
+        }
+        SectionCard(title = "Entorno: ${p.environment.display}", accent = envColor(p.environment)) {
+            Text(p.environment.description, style = MaterialTheme.typography.bodySmall)
+            if (p.hasTutor) Tag("CON TUTOR", Palette.Emerald)
+            if (p.isolatedWeeks > 0) Tag("AISLADO ${p.isolatedWeeks} SEMANAS", Palette.Blue)
+        }
+    }
+    confirm?.let { (t, act) -> ConfirmDialog("Confirmar", t, "Confirmar", danger = true, onConfirm = act, onDismiss = { confirm = null }) }
+}
+
+@Composable
+private fun CareerTab(vm: GameViewModel, p: Player, clubs: Map<Long, Club>) {
+    val contracts by vm.contracts.collectAsStateWithLifecycle()
+    val mine = contracts.filter { it.playerId == p.id }
+    val history = p.careerLog.split(';').filter { it.isNotBlank() }.mapNotNull {
+        val parts = it.split('|'); if (parts.size == 3) Triple(parts[0], parts[1], parts[2].toLongOrNull() ?: 0L) else null
+    }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            SectionCard(title = "Esta temporada") {
+                Row(Modifier.fillMaxWidth()) {
+                    Metric("Minutos", "${p.seasonMinutes}", modifier = Modifier.weight(1f))
+                    Metric("Goles", "${p.seasonGoals}", Palette.Emerald, Modifier.weight(1f))
+                    Metric("Carisma", "${p.charisma}", Palette.Violet, Modifier.weight(1f))
+                }
+                KeyValue("Cliente desde", "Temporada ${p.clientSinceSeason}")
+                KeyValue("Veces vendido por tu agencia", "${p.timesSoldByAgency}")
+            }
+        }
+        item {
+            SectionCard(title = "Evolución del valor") {
+                val points = history.map { it.first to it.third } + ("Hoy" to p.marketValue)
+                val max = points.maxOf { it.second }.coerceAtLeast(1)
+                points.forEach { (season, v) ->
+                    StatBar(if (season == "Hoy") "Hoy" else "Temporada $season", (v * 100 / max).toInt(), 100, Palette.Emerald, money(v))
+                }
+            }
+        }
+        item {
+            SectionCard(title = "Historial de clubes") {
+                if (history.isEmpty()) EmptyHint("Primera temporada contigo en ${clubs[p.clubId]?.name ?: "el mercado"}.")
+                history.forEach { (season, clubName, _) -> KeyValue("Temporada $season", clubName) }
+            }
+        }
+        if (mine.isNotEmpty()) item {
+            SectionCard(title = "Contratos firmados contigo") {
+                mine.forEach { c -> KeyValue("T${c.season} · ${clubs[c.clubId]?.name ?: ""}", "${money(c.salary)}/año · ${c.years}a") }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Ficha de scouting (no representado)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScoutingDetail(vm: GameViewModel, p: Player, club: Club?, report: ScoutReport, a: Agency, busy: Boolean, onChanged: () -> Unit) {
+    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var poachFee by remember { mutableFloatStateOf(6f) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionCard(title = "Informe del ojeador") {
+            ScoutBlock(report)
+            KeyValue("Valor de mercado", money(p.marketValue), Palette.Emerald)
+            if (p.clubId != null) KeyValue("Contrato", "${p.contractYearsLeft} años · ${money(p.salary)}/año")
+            Text("Las horquillas se estrechan cada semana que lo tengas en tu lista.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+        }
+        SectionCard(title = "Captación") {
+            if (p.rivalAgencyId == null) {
+                Text("Probabilidad estimada de que firme: ${(Economy.recruitChance(p, a) * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = levelColor((Economy.recruitChance(p, a) * 100).toInt()))
+                Button(onClick = { vm.recruit(p.id) }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) { Text("Ofrecerle representación") }
+            } else {
+                Text("Tiene agente (agencia rival). Satisfacción con él: ${p.agentSatisfaction}", style = MaterialTheme.typography.bodySmall, color = if (p.agentSatisfaction < 40) Palette.Emerald else Palette.TextMuted)
+                Text("Comisión que le ofreces: ${poachFee.toInt()}%", style = MaterialTheme.typography.titleSmall)
+                Slider(poachFee, { poachFee = it }, valueRange = 2f..10f, steps = 7)
+                Button(
+                    onClick = { confirm = "Intentar que rompa con su agente por un ${poachFee.toInt()}% de comisión. La agencia rival se enterará." to { vm.poach(p.id, poachFee.toInt()) } },
+                    enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth(),
+                ) { Text("Intentar robarlo") }
+            }
+            OutlinedButton(onClick = { vm.follow(p.id); onChanged() }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) {
+                Text("Mandar ojeador (${money(ScoutingEngine.followCost(p, club?.tier, a))})")
+            }
+            OutlinedButton(onClick = { vm.toggleShortlist(p.id); onChanged() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(if (p.shortlisted) "Quitar de mi lista" else "Añadir a mi lista (seguimiento semanal)")
+            }
+        }
+    }
+    confirm?.let { (t, act) -> ConfirmDialog("Confirmar", t, "Confirmar", danger = true, onConfirm = act, onDismiss = { confirm = null }) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScoutBlock(r: ScoutReport) {
     RangeBar("Calidad (CA)", r.ca.low, r.ca.high, color = Palette.Emerald)
@@ -237,44 +432,7 @@ fun ScoutBlock(r: ScoutReport) {
         Text(stars(r.stars), style = MaterialTheme.typography.titleMedium, color = Palette.Amber, modifier = Modifier.weight(1f))
         Text("Confianza ${r.confidence}%", style = MaterialTheme.typography.labelMedium, color = levelColor(r.confidence))
     }
-    r.traitHint?.let { Tag(it.uppercase(), Palette.Amber) }
-}
-
-@Composable
-private fun ClubPicker(vm: GameViewModel, p: Player, onDismiss: () -> Unit) {
-    var list by remember { mutableStateOf<List<Club>?>(null) }
-    val agency by vm.agency.collectAsStateWithLifecycle()
-    LaunchedEffect(p.id) { list = vm.suitableClubs(p) }
-    val a = agency ?: return
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = Palette.Surface,
-        title = { Text("¿A qué club lo ofreces?") },
-        text = {
-            val l = list
-            if (l == null) CircularProgressIndicator(color = Palette.Emerald)
-            else LazyColumn(Modifier.heightIn(max = 460.dp)) {
-                items(l, key = { it.id }) { c ->
-                    val blocked = c.vetoesAgent || (!a.office.topClubsAccess && c.prestige >= 80)
-                    Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !blocked) { onDismiss(); vm.offerPlayer(p.id, c.id) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(c.name, style = MaterialTheme.typography.titleSmall, color = if (blocked) Palette.TextMuted else Palette.TextPrimary)
-                            Text(
-                                "${c.country.display} · ${c.tier}ª · DD ${c.directorStyle.display}" + when {
-                                    c.vetoesAgent -> " · TE TIENE VETADO"
-                                    !a.office.topClubsAccess && c.prestige >= 80 -> " · no atiende a una cafetería"
-                                    else -> ""
-                                },
-                                style = MaterialTheme.typography.bodySmall, color = if (blocked) Palette.Red else Palette.TextMuted,
-                            )
-                        }
-                        Tag("REL ${c.agentRelation}", if (c.agentRelation >= 0) Palette.Emerald else Palette.Red)
-                    }
-                }
-            }
-        },
-        confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
-    )
+    if (r.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        r.tags.forEach { Tag(it.uppercase(), if (it.contains("lesion", true) || it.contains("tóxico") || it.contains("conflictivo")) Palette.Red else Palette.Violet) }
+    }
 }

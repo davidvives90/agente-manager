@@ -92,6 +92,7 @@ private fun GameShell(vm: GameViewModel, snackbar: SnackbarHostState) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val events by vm.events.collectAsStateWithLifecycle()
     val negotiations by vm.negotiations.collectAsStateWithLifecycle()
+    val clients by vm.clients.collectAsStateWithLifecycle()
     val isRoot = screen is Screen.Main
     BackHandler(enabled = !isRoot || (screen as? Screen.Main)?.tab != Tab.OFFICE) {
         if (!vm.back()) vm.tab(Tab.OFFICE)
@@ -104,7 +105,8 @@ private fun GameShell(vm: GameViewModel, snackbar: SnackbarHostState) {
             if (isRoot) NavigationBar(containerColor = Palette.Surface) {
                 Tab.entries.forEach { tab ->
                     val badge = when (tab) {
-                        Tab.INBOX -> events.size + negotiations.size
+                        Tab.INBOX -> events.size + negotiations.count { it.readyToSign || it.status.name == "PLAYER_DECISION" }
+                        Tab.CLIENTS -> clients.count { it.clubId == null || it.form < 35 || it.agentSatisfaction < 40 || it.injuredWeeks > 0 || (it.contractYearsLeft <= 1 && it.preContractClubId == null) }
                         else -> 0
                     }
                     NavigationBarItem(

@@ -131,11 +131,13 @@ class Phase2Test {
     }
 
     /**
-     * Balance: con 3 juveniles regionales y la oficina inicial (cafetería), los gastos fijos son 0 y la
-     * agencia no puede quebrar por inactividad. Una mudanza temprana sí exige ingresos.
+     * Balance: la cafetería cuesta 150 €/semana y se empieza con 4.000 €: hay margen para ~2 meses sin ingresos.
      */
     @Test fun earlyEconomyHasNoForcedBankruptcy() {
-        assertEquals(0L, Economy.weeklyCosts(agency))
+        val start = Agency.create("A", AgentProfile("A", "B", Country.SPAIN, 30, Background.EX_PLAYER))
+        assertEquals(4_000L, start.money)
+        assertEquals(150L, Economy.weeklyCosts(start))
+        assertTrue(start.money / Economy.weeklyCosts(start) >= 8)
         val shared = agency.copy(officeLevel = 2)
         val yearly = Economy.weeklyCosts(shared) * 32
         assertTrue(yearly < 15_000, "despacho compartido asumible: $yearly")

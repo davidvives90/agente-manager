@@ -253,6 +253,17 @@ class GameRepository(
         val weeklySponsor = deals.values.flatten().sumOf { MarketingEngine.weeklyIncome(it) }
         val cut = MarketingEngine.agencyCut(weeklySponsor, a)
         a = a.copy(money = a.money + cut, seasonIncome = a.seasonIncome + cut)
+        // Comisión sobre salarios: cada 4 semanas
+        if (a.dayOrWeek % 4 == 0) {
+            val commission = updated.sumOf { Economy.monthlyClientCommission(it) }
+            if (commission > 0) {
+                a = a.copy(money = a.money + commission, seasonIncome = a.seasonIncome + commission)
+                postNews(a, "Cobras la comisión mensual de tus clientes: ${NegotiationEngine.money(commission)}." to Tone.POSITIVE)
+            }
+        }
+        // Seguimiento semanal de tu lista: las horquillas se estrechan solas
+        val followed = world.shortlist().map { it.toModel() }
+        if (followed.isNotEmpty()) world.updatePlayers(followed.map { it.copy(scoutKnowledge = (it.scoutKnowledge + 4 + a.scouts * 2).coerceAtMost(100)).toEntity() })
 
         // Eventos
         val newEvents = simulator.weeklyEvents(updated, clubs, a, deals).map { it.copy(season = a.season, stamp = stamp(a)) }.toMutableList()
@@ -328,8 +339,8 @@ class GameRepository(
         // Mentores: jóvenes de tu agencia en el mismo club que un Veterano Mentor cliente
         val mentorClubs = clients.filter { it.personality == Personality.MENTOR && it.age >= 30 }.mapNotNull { it.clubId }.toSet()
 
-        // Comisiones anuales
-        val commission = all.sumOf { Economy.yearlyClientCommission(it) }
+        // La comisión de salario se cobra mes a mes durante la temporada
+        val commission = 0L
 
         // Evolución, renovaciones de la IA, retiradas
         var maxId = world.maxPlayerId() ?: 0L
@@ -345,10 +356,43 @@ class GameRepository(
                 renewed.copy(retired = true, isClient = false, clubId = null)
             } else renewed
         }
-        developed.chunked(1000).forEach { world.updatePlayers(it.map { p -> p.toEntity() }) }
+        val transitions = mutableListOf<Pair<String, Tone>>()
+        val finalPlayers = developed.map { d ->
+            val before = all.first { it.id == d.id }
+            var p = d
+            // Fin de cesión: opción de compra o vuelta al club propietario
+            before.loanParentClubId?.let { parentId ->
+                val buyer = clubs[before.clubId]
+                if (buyer != null && before.loanBuyOption > 0 && before.seasonMinutes >= 900 && buyer.transferBudget >= before.loanBuyOption && rng.nextDouble() < 0.6) {
+                    p = p.copy(loanParentClubId = null, loanBuyOption = 0, clubId = buyer.id, contractYearsLeft = 3)
+                    if (p.isClient) {
+                        val fee = before.loanBuyOption * Economy.TRANSFER_INTERMEDIARY_PCT / 100 + Economy.signingFee(buyer.tier, p.salary)
+                        a = a.copy(money = a.money + fee, seasonIncome = a.seasonIncome + fee)
+                        transitions += "${buyer.name} ejecuta la opción de compra de ${p.fullName} (${NegotiationEngine.money(before.loanBuyOption)}). Cobras ${NegotiationEngine.money(fee)}." to Tone.POSITIVE
+                    }
+                } else {
+                    p = p.copy(loanParentClubId = null, loanBuyOption = 0, clubId = if (p.contractYearsLeft > 0) parentId else null)
+                    if (p.isClient) transitions += "${p.fullName} termina su cesión y vuelve a ${clubs[parentId]?.name ?: "su club"}." to Tone.NEUTRAL
+                }
+            }
+            // Precontrato: se incorpora a su nuevo club
+            before.preContractClubId?.let { newClub ->
+                if (p.clubId == null || p.contractYearsLeft <= 0) {
+                    p = p.copy(
+                        clubId = newClub, salary = before.preContractSalary, contractYearsLeft = before.preContractYears.coerceAtLeast(1),
+                        preContractClubId = null, preContractSalary = 0, preContractYears = 0, clubChangesWhileClient = p.clubChangesWhileClient + 1,
+                    )
+                    if (p.isClient) transitions += "${p.fullName} se incorpora a ${clubs[newClub]?.name} con su precontrato." to Tone.POSITIVE
+                }
+            }
+            if (p.isClient && !p.retired) p = p.copy(careerLog = appendCareer(before.careerLog, a.season - 1, clubs[before.clubId]?.name ?: "Libre", before.marketValue))
+            p
+        }
+        finalPlayers.chunked(1000).forEach { world.updatePlayers(it.map { p -> p.toEntity() }) }
+        if (transitions.isNotEmpty()) postNews(a, *transitions.toTypedArray())
         if (newcomers.isNotEmpty()) world.insertPlayers(newcomers.map { it.toEntity() })
 
-        val retiredClients = developed.filter { it.retired && clients.any { c -> c.id == it.id } }
+        val retiredClients = finalPlayers.filter { it.retired && clients.any { c -> c.id == it.id } }
         retiredClients.forEach { p ->
             achievements.signal(Signal.Retired(a.season - p.clientSinceSeason + 1, p.clubChangesWhileClient))
             postNews(a, "${p.fullName} se retira. Gracias por todo." to Tone.NEUTRAL)
@@ -361,7 +405,7 @@ class GameRepository(
         // Gala anual de agencias
         val rivals = commercial.rivals().map { it.toModel() }
         val portfolio = world.rivalClients().map { it.toModel() }.groupBy { it.rivalAgencyId ?: 0 }.mapValues { (_, l) -> l.sumOf { it.marketValue } }
-        val ranking = RivalEngine.ranking(a, developed.filter { it.isClient && !it.retired }, rivals, portfolio)
+        val ranking = RivalEngine.ranking(a, finalPlayers.filter { it.isClient && !it.retired }, rivals, portfolio)
         val myRank = ranking.indexOfFirst { it.isYou }
         val (prize, rep) = RivalEngine.galaPrize(myRank)
         a = a.copy(money = a.money + commission + prize, reputation = (a.reputation + rep).coerceAtMost(100))
@@ -373,12 +417,12 @@ class GameRepository(
         }
         a = a.copy(seasonIncome = 0)
 
-        val clientsNow = developed.filter { it.isClient && !it.retired }
+        val clientsNow = finalPlayers.filter { it.isClient && !it.retired }
         val freed = clientsNow.filter { it.clubId == null }
         postNews(
             a,
             "Gala anual: tu agencia queda ${myRank + 1}ª de ${ranking.size}${if (prize > 0) " (premio ${NegotiationEngine.money(prize)})" else ""}." to if (myRank <= 2) Tone.POSITIVE else Tone.NEUTRAL,
-            "Fin de temporada. Comisiones anuales: ${NegotiationEngine.money(commission)}." to Tone.POSITIVE,
+            "Fin de temporada ${a.season - 1}." to Tone.POSITIVE,
             *clientsNow.map { p ->
                 val before = all.first { it.id == p.id }
                 val d = p.ca - before.ca
@@ -390,6 +434,11 @@ class GameRepository(
         return a to "Nueva temporada ${a.season}"
     }
 
+    private fun appendCareer(log: String, season: Int, club: String, value: Long): String {
+        val entry = "$season|${club.replace("|", " ").replace(";", " ")}|$value"
+        return (log.split(';').filter { it.isNotBlank() } + entry).takeLast(20).joinToString(";")
+    }
+
     // ================================================================== reloj de acciones
 
     /**
@@ -398,7 +447,6 @@ class GameRepository(
      */
     private suspend fun spend(hours: Int, main: Boolean = true): Boolean {
         val (a, e) = agencyModel()
-        if (!a.phase.isWindow) return true
         if (a.isDeadlineDay) {
             if (a.hour + hours > 24) return false
             saveAgency(a.copy(hour = a.hour + hours), e)
@@ -410,23 +458,40 @@ class GameRepository(
         return true
     }
 
-    private fun noTime(a: Agency) = if (a.isDeadlineDay) "No te queda tiempo hoy: son las ${a.hour}:00." else "Ya has usado la acción de hoy. Avanza al día siguiente."
+    private fun noTime(a: Agency) = when {
+        a.isDeadlineDay -> "No te queda tiempo hoy: son las ${a.hour}:00."
+        a.phase.isWindow -> "Ya has usado la acción de hoy. Avanza al día siguiente."
+        else -> "Has gastado las ${a.actionsFor(a.phase)} acciones de esta semana. Avanza a la siguiente."
+    }
 
     // ================================================================== negociación
 
-    suspend fun suitableClubs(p: Player): List<Club> {
+    /** Club destino con su etiqueta: baja por lesión en su puesto (solo en temporada). */
+    data class ClubOption(val club: Club, val injuryNeed: Boolean)
+
+    /** ¿Qué operación se puede abrir ahora con este jugador? (tipo o null, y el motivo). */
+    fun offerMode(p: Player, a: Agency): Pair<NegotiationKind?, String> = when {
+        p.clubId == null -> NegotiationKind.FREE_AGENT to "Agente libre: se puede fichar en cualquier momento."
+        p.preContractClubId != null -> null to "Ya tiene un precontrato firmado."
+        a.phase.isWindow -> NegotiationKind.TRANSFER to "Mercado abierto: traspaso o cesión."
+        p.contractYearsLeft <= 1 && a.phase == Phase.SECOND_HALF -> NegotiationKind.FREE_AGENT to "Último año de contrato: puedes firmar un precontrato (Bosman)."
+        else -> null to "Los traspasos esperan al mercado. Fuera de él: libres y precontratos en los últimos 6 meses."
+    }
+
+    suspend fun suitableClubs(p: Player): List<ClubOption> {
         val a = agency()
         return clubs().values
             .filter { it.id != p.clubId && p.ca in (it.squadQuality - 15)..(it.squadQuality + 30) }
-            .sortedWith(compareByDescending<Club> { it.tier == 1 }.thenByDescending { it.prestige })
-            .map { if (!a.office.topClubsAccess && it.prestige >= 80) it else it }
+            .map { ClubOption(it, !a.phase.isWindow && WorldSim.injuryNeed(it, a.season, a.dayOrWeek) == p.position) }
+            .sortedWith(compareByDescending<ClubOption> { it.injuryNeed }.thenBy { it.club.tier }.thenByDescending { it.club.prestige })
             .take(40)
     }
 
     suspend fun offerPlayer(playerId: Long, clubId: Long): ActionResult = mutex.withLock {
         val (a, _) = agencyModel()
-        if (!a.phase.isWindow) return@withLock ActionResult("Los traspasos solo se negocian con el mercado abierto.", ok = false)
         val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
+        val (kind, why) = offerMode(p, a)
+        if (kind == null) return@withLock ActionResult(why, ok = false)
         val club = club(clubId) ?: return@withLock ActionResult("Club no encontrado", ok = false)
         if (negotiations.openCount(playerId, clubId) > 0) return@withLock ActionResult("Ya negocias con ${club.name}.", ok = false)
         if (club.vetoesAgent) return@withLock ActionResult("${club.name} tiene vetada tu agencia. Gasta un favor de director para desbloquearlo.", ok = false)
@@ -434,15 +499,16 @@ class GameRepository(
         val travel = if (club.country != (club(p.clubId)?.country ?: p.country) && !a.privateJet) GameCalendar.HOURS_TRAVEL else GameCalendar.HOURS_OFFER
         if (!spend(travel)) return@withLock ActionResult(noTime(a), ok = false)
 
-        val need = engine.clubNeed(p, club)
-        val interest = (need - 0.55) + a.reputation / 150.0 + club.agentRelation / 200.0 + p.charisma / 400.0
-        if (rng.nextDouble() > interest.coerceIn(0.05, 0.95)) {
+        val injury = !a.phase.isWindow && WorldSim.injuryNeed(club, a.season, a.dayOrWeek) == p.position
+        val need = engine.clubNeed(p, club) + if (injury) 0.3 else 0.0
+        val interest = (need - 0.45) + a.reputation / 150.0 + club.agentRelation / 200.0 + p.charisma / 400.0
+        if (rng.nextDouble() > interest.coerceIn(0.1, 0.95)) {
             postNews(a, "${club.name} declina tu ofrecimiento de ${p.fullName}." to Tone.TENSE)
-            return@withLock ActionResult("${club.name} no está interesado en ${p.lastName}.", ok = false)
+            return@withLock ActionResult("${club.name} no está interesado en ${p.lastName}. Prueba con otro club.", ok = false)
         }
-        val kind = if (p.clubId == null) NegotiationKind.FREE_AGENT else NegotiationKind.TRANSFER
-        val id = openNegotiation(p, club, kind)
-        ActionResult("${club.name} quiere hablar. Negociación abierta.", id)
+        val pre = kind == NegotiationKind.FREE_AGENT && p.clubId != null
+        val id = openNegotiation(p, club, kind, preContract = pre)
+        ActionResult(if (pre) "${club.name} quiere hablar de un precontrato." else "${club.name} quiere hablar. Negociación abierta.", id)
     }
 
     suspend fun startRenewal(playerId: Long): ActionResult = mutex.withLock {
@@ -454,13 +520,13 @@ class GameRepository(
         ActionResult("Reunión con ${club.name} para renovar.", openNegotiation(p, club, NegotiationKind.RENEWAL))
     }
 
-    private suspend fun openNegotiation(p: Player, club: Club, kind: NegotiationKind, clausePaid: Long? = null): Long {
+    private suspend fun openNegotiation(p: Player, club: Club, kind: NegotiationKind, clausePaid: Long? = null, preContract: Boolean = false): Long {
         val (a, _) = agencyModel()
         val seller = if (kind == NegotiationKind.TRANSFER) club(p.clubId) else null
         val id = negotiations.insert(NegotiationEntity(playerId = p.id, clubId = club.id, kind = kind.name, status = "OPEN", stateJson = "{}"))
-        var state = engine.open(id, kind, p, club, seller, a)
+        var state = engine.open(id, kind, p, club, seller, a, preContract)
         if (clausePaid != null) state = state.copy(
-            sellerAsk = clausePaid, buyerMaxFee = clausePaid,
+            sellerAsk = clausePaid, buyerMaxFee = clausePaid, buyerFeeOffer = clausePaid,
             messages = state.messages + ChatMessage(Sender.SYSTEM, "Cláusula depositada: el traspaso está asegurado. Solo quedan los términos personales.", Tone.POSITIVE),
         )
         else state = RivalEngine.rivalBid(state, commercial.rivals().map { it.toModel() }, rng)
@@ -482,6 +548,11 @@ class GameRepository(
     fun persuasionChance(s: NegotiationState, arg: PlayerArgument, ctx: NegotiationContext) = engine.persuasionChance(s, arg, ctx)
     fun leverage(s: NegotiationState, ctx: NegotiationContext) = engine.leverage(s, ctx)
     fun greedRatio(s: NegotiationState, t: Terms, p: Player) = engine.greedRatio(s, t, p.marketValue)
+    fun playerOfferPct(s: NegotiationState, ctx: NegotiationContext) = engine.playerOfferPct(s, ctx)
+    fun sellerMoveAvailable(s: NegotiationState, m: AgentMove, ctx: NegotiationContext) = engine.sellerMoveAvailable(s, m, ctx)
+    fun loanAcceptable(s: NegotiationState, ctx: NegotiationContext) = engine.loanAcceptable(s, ctx)
+    fun roleCredible(r: SquadRole, ctx: NegotiationContext) = engine.roleCredible(r, ctx)
+    fun salaryForFeeAvailable(s: NegotiationState, ctx: NegotiationContext) = engine.salaryForFeeAvailable(s, ctx)
 
     suspend fun negotiate(negotiationId: Long, move: AgentMove): ActionResult = mutex.withLock {
         val row = negotiations.get(negotiationId) ?: return@withLock ActionResult("Negociación no encontrada", ok = false)
@@ -546,10 +617,32 @@ class GameRepository(
     }
 
     private suspend fun finalizeDeal(s: NegotiationState, p: Player, a: Agency, e: AgencyEntity): String {
-        val settlement = Economy.settle(s, a)
-        val t = s.clubOffer
         val buyer = club(s.clubId)!!
+        val settlement = Economy.settle(s, a, buyer.tier)
+        val t = s.clubOffer
+        if (s.preContract) {
+            // Precontrato: sigue en su club hasta final de temporada y luego se incorpora
+            world.updatePlayer(
+                p.copy(
+                    preContractClubId = buyer.id, preContractSalary = t.salary, preContractYears = t.years,
+                    agentSatisfaction = (p.agentSatisfaction + s.satisfactionDelta + 5).coerceIn(0, 100), morale = (p.morale + 5).coerceAtMost(100),
+                ).toEntity()
+            )
+            saveClub(buyer.copy(agentRelation = (buyer.agentRelation + s.clubRelationDelta).coerceIn(-100, 100)))
+            saveAgency(a.copy(money = a.money + settlement.agencyIncome, seasonIncome = a.seasonIncome + settlement.agencyIncome, reputation = (a.reputation + 1).coerceAtMost(100)), e)
+            contracts.insert(
+                ContractEntity(
+                    playerId = p.id, playerName = p.fullName, clubId = buyer.id, kind = "PRECONTRATO", season = a.season, salary = t.salary, years = t.years,
+                    signingBonus = t.signingBonus, performanceBonus = t.performanceBonus, releaseClause = t.releaseClause, sellOnPct = t.sellOnPct,
+                    agentFeePct = t.agentFeePct, hiddenCommission = t.hiddenCommission, transferFee = 0, agencyIncome = settlement.agencyIncome,
+                )
+            )
+            val line = "PRECONTRATO: ${p.fullName} jugará en ${buyer.name} la próxima temporada. Prima de firma: ${NegotiationEngine.money(settlement.signingFee)}."
+            postNews(a, line to Tone.POSITIVE)
+            return line
+        }
         val movingClub = p.clubId != buyer.id
+
         saveClub(
             buyer.copy(
                 agentRelation = (buyer.agentRelation + s.clubRelationDelta).coerceIn(-100, 100),
@@ -563,14 +656,18 @@ class GameRepository(
         }
         world.updatePlayer(
             p.copy(
-                clubId = buyer.id, salary = t.salary, contractYearsLeft = t.years, releaseClause = t.releaseClause,
+                clubId = buyer.id, salary = t.salary,
+                contractYearsLeft = if (s.loanDeal) p.contractYearsLeft.coerceAtLeast(1) else t.years,
+                releaseClause = if (s.loanDeal) p.releaseClause else t.releaseClause,
+                loanParentClubId = if (s.loanDeal) p.clubId else null, loanBuyOption = if (s.loanDeal) s.loanBuyOption else 0,
+                careerLog = if (movingClub) appendCareer(p.careerLog, a.season, buyer.name, p.marketValue) else p.careerLog,
                 agentFeePct = t.agentFeePct, morale = (p.morale + s.playerMoraleDelta).coerceIn(0, 100),
                 coachRelation = if (movingClub) 60 else (p.coachRelation + s.playerCoachDelta).coerceIn(0, 100),
                 mediaExposure = (p.mediaExposure + if (movingClub) 8 else 2).coerceAtMost(100),
                 charisma = (p.charisma + s.playerCharismaDelta + if (movingClub && buyer.tier == 1) 5 else 0).coerceIn(1, 100),
                 agentSatisfaction = (p.agentSatisfaction + s.satisfactionDelta).coerceIn(0, 100),
                 frozen = false,
-                timesSoldByAgency = p.timesSoldByAgency + if (s.kind == NegotiationKind.TRANSFER) 1 else 0,
+                timesSoldByAgency = p.timesSoldByAgency + if (s.kind == NegotiationKind.TRANSFER && !s.loanDeal) 1 else 0,
                 clubChangesWhileClient = p.clubChangesWhileClient + if (movingClub) 1 else 0,
             ).toEntity()
         )
@@ -632,10 +729,11 @@ class GameRepository(
                 )
             )
         }
-        val headline = when (s.kind) {
-            NegotiationKind.RENEWAL -> "OFICIAL: ${p.fullName} renueva con ${buyer.name} hasta ${a.season + t.years}."
-            NegotiationKind.FREE_AGENT -> "OFICIAL: ${p.fullName} firma por ${buyer.name} como agente libre."
-            NegotiationKind.TRANSFER -> "OFICIAL: ${p.fullName} ficha por ${buyer.name} por ${NegotiationEngine.money(settlement.fee)}."
+        val headline = when {
+            s.loanDeal -> "OFICIAL: ${p.fullName} llega cedido a ${buyer.name} (opción de compra ${NegotiationEngine.money(s.loanBuyOption)})."
+            s.kind == NegotiationKind.RENEWAL -> "OFICIAL: ${p.fullName} renueva con ${buyer.name} hasta ${a.season + t.years}."
+            s.kind == NegotiationKind.FREE_AGENT -> "OFICIAL: ${p.fullName} firma por ${buyer.name} como agente libre."
+            else -> "OFICIAL: ${p.fullName} ficha por ${buyer.name} por ${NegotiationEngine.money(settlement.fee)}."
         }
         postNews(a, headline to Tone.POSITIVE, settlement.summary to Tone.POSITIVE)
         if (t.isTrapBonus) postNews(a, "Ojo: las primas de ${p.lastName} son variables trampa (${t.bonusProbability}% realista)." to Tone.TENSE)
@@ -743,9 +841,11 @@ class GameRepository(
     suspend fun search(filter: ScoutingEngine.SmartFilter, query: String = ""): List<ScoutedPlayer> {
         val a = agency()
         val clubs = clubs()
+        val access = ScoutingEngine.access(a)
         val base = if (filter == ScoutingEngine.SmartFilter.SHORTLIST) world.shortlist() else world.allPlayers().filter { !it.isClient }
         val q = query.trim().lowercase()
         return base.asSequence().map { it.toModel() }
+            .filter { filter == ScoutingEngine.SmartFilter.SHORTLIST || ScoutingEngine.visible(it, clubs[it.clubId]?.tier, access) }
             .filter { ScoutingEngine.matches(filter, it, clubs[it.clubId]?.tier) }
             .filter { q.isEmpty() || it.fullName.lowercase().contains(q) || (clubs[it.clubId]?.name?.lowercase()?.contains(q) == true) }
             .map { ScoutedPlayer(it, ScoutingEngine.report(it, a), clubs[it.clubId]) }
@@ -761,6 +861,49 @@ class GameRepository(
     }
 
     suspend fun report(p: Player): ScoutReport = ScoutingEngine.report(p, agency())
+    suspend fun marketAccess(): MarketAccess = ScoutingEngine.access(agency())
+
+    /** Charla individual: sube moral y confianza; mejor resultado con entornos estables y personalidades receptivas. */
+    suspend fun individualTalk(playerId: Long): ActionResult = mutex.withLock {
+        val (a, _) = agencyModel()
+        val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
+        if (!spend(1)) return@withLock ActionResult(noTime(a), ok = false)
+        val chance = (0.55 + (a.agent.crisis - 5) * 0.03 + (p.agentSatisfaction - 50) / 200.0 +
+            (if (p.environment == Environment.TOXIC) -0.15 else 0.05) - (if (p.personality == Personality.VOLATILE) 0.15 else 0.0)).coerceIn(0.15, 0.95)
+        val ok = rng.nextDouble() < chance
+        world.updatePlayer(
+            p.copy(
+                morale = (p.morale + if (ok) 8 else -2).coerceIn(0, 100),
+                form = (p.form + if (ok) 4 else 0).coerceIn(0, 100),
+                agentSatisfaction = (p.agentSatisfaction + if (ok) 6 else -3).coerceIn(0, 100),
+            ).toEntity()
+        )
+        ActionResult(if (ok) "Buena charla con ${p.firstName}: moral +8, forma +4, confianza +6." else "${p.firstName} no estaba para charlas. Moral −2.", ok = ok)
+    }
+
+    /** Buscar patrocinador: genera una oferta según su carisma y división (llega a Dilemas). */
+    suspend fun searchSponsor(playerId: Long): ActionResult = mutex.withLock {
+        val (a, _) = agencyModel()
+        val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
+        if (!spend(1)) return@withLock ActionResult(noTime(a), ok = false)
+        val deal = MarketingEngine.offer(p, club(p.clubId)?.tier, a, rng)
+            ?: return@withLock ActionResult("Ninguna marca quiere a ${p.lastName} ahora mismo. Sube su carisma con minutos, goles y exclusivas.", ok = false)
+        events.insertAll(
+            listOf(
+                GameEvent(
+                    kind = EventKind.SPONSOR_OFFER, playerId = p.id, severity = Severity.OPPORTUNITY, channel = "DILEMMA",
+                    title = "${deal.brand} quiere a ${p.lastName}",
+                    body = "${deal.category.display} · ${deal.tier.display}: ${NegotiationEngine.money(deal.annualValue)}/año durante ${deal.yearsLeft} años, ${deal.weeklyHours} h/semana de campañas.",
+                    choices = listOf(
+                        EventChoice("Firmar", 1.0, Effect(sponsorDeal = deal, charisma = 2), "Contrato firmado con ${deal.brand}."),
+                        EventChoice("Rechazar", 1.0, Effect(), "Rechazado. Su agenda sigue libre."),
+                    ),
+                    season = a.season, stamp = stamp(a),
+                ).toEntity()
+            )
+        )
+        ActionResult("${deal.brand} ha hecho una oferta: la tienes en Mensajes → Dilemas.")
+    }
 
     suspend fun follow(playerId: Long): ActionResult = mutex.withLock {
         val (a, e) = agencyModel()
@@ -900,7 +1043,7 @@ class GameRepository(
         val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
         world.updatePlayer(p.copy(hasTutor = on, agentSatisfaction = (p.agentSatisfaction + if (on) 5 else -3).coerceIn(0, 100)).toEntity())
         if (on) { val (a, e) = agencyModel(); saveAgency(a.copy(morality = (a.morality + 2).coerceAtMost(100)), e) }
-        ActionResult(if (on) "Tutor asignado a ${p.lastName} (1.000 €/semana)." else "Tutor retirado.")
+        ActionResult(if (on) "Tutor asignado a ${p.lastName} (${Economy.TUTOR_WEEKLY} €/semana)." else "Tutor retirado.")
     }
 
     suspend fun isolate(playerId: Long): ActionResult = mutex.withLock {

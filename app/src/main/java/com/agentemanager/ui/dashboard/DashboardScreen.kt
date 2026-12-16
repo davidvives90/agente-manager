@@ -1,6 +1,10 @@
 package com.agentemanager.ui.dashboard
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -15,6 +19,7 @@ import com.agentemanager.Screen
 import com.agentemanager.Tab
 import com.agentemanager.core.engine.Economy
 import com.agentemanager.core.engine.MarketingEngine
+import com.agentemanager.core.engine.Roadmap
 import com.agentemanager.core.engine.Tone
 import com.agentemanager.core.model.GameCalendar
 import com.agentemanager.ui.components.*
@@ -50,6 +55,34 @@ fun DashboardScreen(vm: GameViewModel) {
                 TextButton(onClick = { confirmExit = true }) { Text("Ranuras", color = Palette.TextMuted) }
             }
         }
+        // ---- Hoja de ruta: 1–3 tareas accionables
+        item {
+            val clubs by vm.clubs.collectAsStateWithLifecycle()
+            val tasks = Roadmap.tasks(a, clients, clubs, events.size, crises, negotiations)
+            SectionCard(title = "Hoja de ruta", accent = Palette.Violet) {
+                tasks.forEachIndexed { i, t ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh)
+                            .clickable {
+                                when (t.target) {
+                                    Roadmap.Target.MARKET -> vm.tab(Tab.MARKET)
+                                    Roadmap.Target.CLIENTS -> vm.tab(Tab.CLIENTS)
+                                    Roadmap.Target.INBOX -> vm.tab(Tab.INBOX)
+                                    Roadmap.Target.PLAYER -> t.id?.let { vm.open(Screen.PlayerDetail(it)) }
+                                    Roadmap.Target.NEGOTIATION -> t.id?.let { vm.open(Screen.Negotiation(it)) }
+                                    Roadmap.Target.ADVANCE -> vm.advance()
+                                    Roadmap.Target.UPGRADES -> upgrade = Economy.Upgrade.OFFICE
+                                }
+                            }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("${i + 1}", style = MaterialTheme.typography.titleMedium, color = if (t.urgent) Palette.Amber else Palette.Violet, modifier = Modifier.width(24.dp))
+                        Text(t.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text("›", style = MaterialTheme.typography.titleMedium, color = Palette.TextMuted)
+                    }
+                }
+            }
+        }
         // ---- Reloj
         item {
             val accent = when {
@@ -72,7 +105,10 @@ fun DashboardScreen(vm: GameViewModel) {
                         )
                     }
                     a.phase.isWindow -> Text("Acciones principales hoy: ${a.actionsLeft}/${a.actionsPerDay}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                    else -> Text("Las negociaciones de traspaso esperan al próximo mercado. Renovaciones y dilemas, siempre.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    else -> Text(
+                        "Acciones esta semana: ${a.actionsLeft}/${a.actionsFor(a.phase)} · fichar libres, torneos sub-19, charlas, patrocinios, renovaciones y precontratos.",
+                        style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
+                    )
                 }
                 Button(
                     onClick = { if (events.any { it.severity.name == "CRISIS" }) confirmAdvance = true else vm.advance() },
@@ -90,7 +126,7 @@ fun DashboardScreen(vm: GameViewModel) {
                 }
                 KeyValue("Gastos fijos / semana", "−" + money(weeklyCost), Palette.Amber)
                 KeyValue("Derechos de imagen / semana", "+" + money(weeklyImage), Palette.Emerald)
-                KeyValue("Comisión anual prevista", money(clients.sumOf { Economy.yearlyClientCommission(it) }), Palette.Emerald)
+                KeyValue("Comisión de salarios (cada 4 semanas)", money(clients.sumOf { Economy.monthlyClientCommission(it) }), Palette.Emerald)
                 if (a.loan > 0) KeyValue("Préstamo pendiente (1%/sem)", money(a.loan), Palette.Red)
                 if (a.money < 20_000) OutlinedButton(onClick = { vm.requestLoan() }, enabled = !busy) { Text("Pedir préstamo al banco") }
             }

@@ -119,6 +119,15 @@ object WorldSim {
 
     fun isTournamentSummer(season: Int) = season % 2 == 0
 
+    /**
+     * Bajas por lesión en clubes de la IA (determinista, cambia cada 4 semanas): ~1 de cada 8 clubes necesita
+     * cubrir un puesto. Ahí colocas a tus agentes libres durante la temporada.
+     */
+    fun injuryNeed(club: Club, season: Int, week: Int): Position? {
+        val h = ((club.id * 31 + season * 17 + week / 4) * 2654435761L).let { (it ushr 7) and 0xFFFF }
+        return if (h % 8 == 0L) Position.entries[((h / 8) % Position.entries.size).toInt()] else null
+    }
+
     /** Valor mínimo esperado de CA por división (para generar sustitutos de retirados). */
     fun meanCa(tier: Int) = when (tier) { 1 -> 130; 2 -> 100; 3 -> 75; else -> 45 }
 

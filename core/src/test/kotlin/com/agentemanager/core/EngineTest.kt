@@ -33,10 +33,12 @@ class EngineTest {
         val sellerClub = world.clubs.first { it.id == p.clubId }
         val e = NegotiationEngine(Random(1))
         var s = e.open(1, NegotiationKind.TRANSFER, p, buyer.copy(transferBudget = Long.MAX_VALUE / 4), sellerClub, agency)
-        s = s.copy(buyerMaxFee = s.sellerAsk + 1) // forzar acuerdo entre clubes
+        s = s.copy(buyerMaxFee = s.sellerAsk + 1, buyerFeeOffer = s.sellerAsk + 1) // forzar acuerdo entre clubes
         // jugador mercenario: cualquier subida le convence
         val merc = p.copy(personality = Personality.MERCENARY, salary = 1)
         s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = s.clubOffer.salary - 1)), ctx(merc, buyer, sellerClub))
+        assertTrue(s.readyToSign)
+        s = e.apply(s, AgentMove.Sign, ctx(merc, buyer, sellerClub))
         if (s.status == NegotiationStatus.COLLAPSED) return // cisne negro posible
         if (s.status == NegotiationStatus.PLAYER_DECISION) s = e.apply(s, AgentMove.Persuade(PlayerArgument.MONEY), ctx(merc, buyer, sellerClub))
         assertTrue(s.status == NegotiationStatus.AGREED || s.status == NegotiationStatus.BROKEN_OFF || s.status == NegotiationStatus.COLLAPSED)
@@ -73,7 +75,9 @@ class EngineTest {
         val e = NegotiationEngine(Random(4))
         var s = e.open(4, NegotiationKind.RENEWAL, p, club, null, agency)
         s = e.apply(s, AgentMove.Demand(s.clubOffer.copy(salary = (s.limits.maxSalary * 1.3).toLong())), ctx(p, club))
-        if (s.isOpen) s = e.apply(s, AgentMove.AcceptOffer, ctx(p, club))
+        if (s.isOpen && !s.buyerAgreed) s = e.apply(s, AgentMove.AcceptOffer, ctx(p, club))
+        assertTrue(s.readyToSign)
+        s = e.apply(s, AgentMove.Sign, ctx(p, club))
         assertEquals(NegotiationStatus.AGREED, s.status)
     }
 
@@ -96,8 +100,9 @@ class EngineTest {
         val buyer = world.clubs.first { it.tier == 1 }
         val e = NegotiationEngine(Random(6))
         val s = e.open(6, NegotiationKind.TRANSFER, p, buyer, seller, agency)
-        val after = e.apply(s, AgentMove.Tactic(PressureTactic.FORCE_TRANSFER_REQUEST), ctx(p, buyer, seller))
-        assertTrue(after.sellerAsk < s.sellerAsk || after.satisfactionDelta < 0)
+        val after = e.apply(s, AgentMove.ForceExit, ctx(p, buyer, seller))
+        assertEquals((s.sellerAsk * 0.7).toLong(), after.effectiveAsk)
+        assertTrue(after.sellerRelationDelta < 0 && after.sellerPatience < s.sellerPatience)
     }
 
     @Test fun vetoedClubRefusesToTalk() {

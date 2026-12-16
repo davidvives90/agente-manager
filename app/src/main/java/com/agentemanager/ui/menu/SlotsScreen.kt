@@ -43,7 +43,11 @@ fun SlotsScreen(vm: GameViewModel, snackbar: SnackbarHostState) {
             Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("AGENTE MANAGER", style = MaterialTheme.typography.labelSmall, color = Palette.Emerald)
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(com.agentemanager.R.drawable.logo_agent_manager),
+                contentDescription = "Agent Manager",
+                modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp)
+            )
             Text("Elige una ranura", style = MaterialTheme.typography.headlineSmall)
             Text("${unlocked.size} logros globales desbloqueados", style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Palette.Emerald)
