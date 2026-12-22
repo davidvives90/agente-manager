@@ -21,6 +21,7 @@ import com.agentemanager.core.engine.Economy
 import com.agentemanager.core.engine.MarketingEngine
 import com.agentemanager.core.engine.Roadmap
 import com.agentemanager.core.engine.Tone
+import com.agentemanager.core.engine.Tutorial
 import com.agentemanager.core.model.GameCalendar
 import com.agentemanager.ui.components.*
 import com.agentemanager.ui.theme.Palette
@@ -55,11 +56,38 @@ fun DashboardScreen(vm: GameViewModel) {
                 TextButton(onClick = { confirmExit = true }) { Text("Ranuras", color = Palette.TextMuted) }
             }
         }
+        // ---- Tutorial (primera partida)
+        Tutorial.step(a.tutorialStep)?.let { step ->
+            item {
+                SectionCard(title = "Tutorial · paso ${step.number} de ${Tutorial.total}", accent = Palette.Emerald) {
+                    Text(step.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(step.text, style = MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(
+                        progress = { step.number / Tutorial.total.toFloat() }, color = Palette.Emerald,
+                        trackColor = Palette.SurfaceHigh, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = {
+                            when (step.target) {
+                                Roadmap.Target.MARKET -> vm.tab(Tab.MARKET)
+                                Roadmap.Target.CLIENTS -> vm.tab(Tab.CLIENTS)
+                                Roadmap.Target.INBOX -> negotiations.firstOrNull()?.let { vm.open(Screen.Negotiation(it.id)) } ?: vm.tab(Tab.INBOX)
+                                else -> vm.tutorialNext()
+                            }
+                        }, enabled = !busy) { Text(step.button) }
+                        TextButton(onClick = { vm.skipTutorial() }) { Text("Saltar tutorial", color = Palette.TextMuted) }
+                    }
+                }
+            }
+        }
         // ---- Hoja de ruta: 1–3 tareas accionables
-        item {
+        if (a.tutorialStep == 0) item {
             val clubs by vm.clubs.collectAsStateWithLifecycle()
             val tasks = Roadmap.tasks(a, clients, clubs, events.size, crises, negotiations)
-            SectionCard(title = "Hoja de ruta", accent = Palette.Violet) {
+            SectionCard(
+                title = "Hoja de ruta", accent = Palette.Violet,
+                help = "Las 1–3 cosas más importantes ahora mismo, por orden de urgencia. Toca una para ir directo a donde se resuelve.",
+            ) {
                 tasks.forEachIndexed { i, t ->
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh)
@@ -91,7 +119,11 @@ fun DashboardScreen(vm: GameViewModel) {
                 a.phase.isWindow -> Palette.Emerald
                 else -> Palette.Blue
             }
-            SectionCard(title = "Temporada ${a.season} · ${a.phase.display}", accent = accent) {
+            SectionCard(
+                title = "Temporada ${a.season} · ${a.phase.display}", accent = accent,
+                help = "Mercado abierto: 15 días, 1 acción al día (2 con jet). El día 15 es Deadline Day y el tiempo se mide en horas: oferta 2 h, ronda o táctica 1 h, viaje 3 h.\n\n" +
+                    "Temporada: 3 acciones por semana. Con el mercado cerrado puedes fichar libres, llevar promesas a pruebas, ir a torneos sub-19, hablar con entrenadores, renovar y firmar precontratos en los últimos 6 meses.",
+            ) {
                 Text(GameCalendar.label(a), style = MaterialTheme.typography.headlineSmall, color = accent)
                 when {
                     a.isDeadlineDay -> {
@@ -100,15 +132,12 @@ fun DashboardScreen(vm: GameViewModel) {
                             when {
                                 a.hour >= 23 -> "Zona del fax: 15% de que una operación cerrada ahora no llegue a tiempo."
                                 a.hour >= 18 -> "Pánico: los clubes con urgencias suben sus ofertas un 20–40%, pero se cometen más errores."
-                                else -> "Oferta = 2 h · ronda o táctica = 1 h · viaje = 3 h (sin jet)."
+                                else -> "Deadline Day: cada movimiento gasta horas."
                             }, style = MaterialTheme.typography.bodySmall, color = accent,
                         )
                     }
-                    a.phase.isWindow -> Text("Acciones principales hoy: ${a.actionsLeft}/${a.actionsPerDay}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
-                    else -> Text(
-                        "Acciones esta semana: ${a.actionsLeft}/${a.actionsFor(a.phase)} · fichar libres, torneos sub-19, charlas, patrocinios, renovaciones y precontratos.",
-                        style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-                    )
+                    a.phase.isWindow -> Text("Acciones hoy: ${a.actionsLeft}/${a.actionsPerDay}", style = MaterialTheme.typography.bodyMedium, color = Palette.TextMuted)
+                    else -> Text("Acciones esta semana: ${a.actionsLeft}/${a.actionsFor(a.phase)}", style = MaterialTheme.typography.bodyMedium, color = Palette.TextMuted)
                 }
                 Button(
                     onClick = { if (events.any { it.severity.name == "CRISIS" }) confirmAdvance = true else vm.advance() },
@@ -118,28 +147,36 @@ fun DashboardScreen(vm: GameViewModel) {
         }
         // ---- Finanzas
         item {
-            SectionCard(title = "Finanzas", accent = if (a.money < 0) Palette.Red else Palette.Emerald) {
+            SectionCard(
+                title = "Finanzas", accent = if (a.money < 0) Palette.Red else Palette.Emerald,
+                help = "Ganas dinero con: la prima de firma de cada contrato (al momento), tu % del traspaso, tu % del sueldo de cada cliente (se cobra cada 4 semanas) y tu parte de sus patrocinios (cada semana).\n\n" +
+                    "Gastas en: alquiler de la oficina, personal (ojeadores, abogados, marketing), tutores y viajes. Si la caja se queda en rojo muchas semanas, cierras.",
+            ) {
                 Row(Modifier.fillMaxWidth()) {
                     Metric("Caja", money(a.money), if (a.money >= 0) Palette.Emerald else Palette.Red, Modifier.weight(1f))
                     Metric("Temporada", money(a.seasonIncome), Palette.Emerald, Modifier.weight(1f))
-                    Metric("Patrimonio", money(Economy.netWorth(a, clients)), modifier = Modifier.weight(1f))
                 }
-                KeyValue("Gastos fijos / semana", "−" + money(weeklyCost), Palette.Amber)
-                KeyValue("Derechos de imagen / semana", "+" + money(weeklyImage), Palette.Emerald)
-                KeyValue("Comisión de salarios (cada 4 semanas)", money(clients.sumOf { Economy.monthlyClientCommission(it) }), Palette.Emerald)
+                KeyValue("Gastos / semana", "−" + money(weeklyCost), Palette.Amber)
+                val monthly = clients.sumOf { Economy.monthlyClientCommission(it) }
+                if (weeklyImage > 0) KeyValue("Imagen / semana", "+" + money(weeklyImage), Palette.Emerald)
+                if (monthly > 0) KeyValue("Comisiones / 4 semanas", "+" + money(monthly), Palette.Emerald)
                 if (a.loan > 0) KeyValue("Préstamo pendiente (1%/sem)", money(a.loan), Palette.Red)
                 if (a.money < 20_000) OutlinedButton(onClick = { vm.requestLoan() }, enabled = !busy) { Text("Pedir préstamo al banco") }
             }
         }
         // ---- Estatus
         item {
-            SectionCard(title = "Estatus") {
+            SectionCard(
+                title = "Estatus",
+                help = "Reputación: abre puertas a clubes y jugadores mejores (y amplía el mercado que ves).\n\n" +
+                    "Moralidad: Protector atrae a familias y promesas; Tiburón cobra más rápido pero los clubes te cogen manía.\n\n" +
+                    "Favores (míster · director · prensa): se ganan con cenas y exclusivas y se gastan para conseguir minutos, levantar vetos o tapar escándalos.",
+            ) {
                 StatBar("Reputación", a.reputation)
                 StatBar(
                     "Moralidad · ${a.moralityLabel}", a.morality + 100, 200,
                     if (a.morality >= 0) Palette.Emerald else Palette.Red, "${a.morality}",
                 )
-                Text("Protector atrae familias y promesas; Tiburón cobra más rápido pero los clubes te cogen manía.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
                 Row(Modifier.fillMaxWidth()) {
                     Metric("Clientes", "${clients.size}/${a.maxClients}", modifier = Modifier.weight(1f))
                     Metric("Favores", "${a.favorsCoach}·${a.favorsDirector}·${a.favorsPress}", Palette.Violet, Modifier.weight(1f))
@@ -172,14 +209,17 @@ fun DashboardScreen(vm: GameViewModel) {
         }
         // ---- Mejoras
         item {
-            SectionCard(title = "Mejoras de agencia") {
+            SectionCard(
+                title = "Mejoras de agencia",
+                help = Economy.Upgrade.entries.joinToString("\n\n") { "${it.display}: ${it.description}" },
+            ) {
                 Economy.Upgrade.entries.forEach { u ->
                     val cost = Economy.upgradeCost(a, u)
                     val locked = Economy.upgradeLockedReason(a, u)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(u.display, style = MaterialTheme.typography.titleSmall)
-                            Text(locked ?: u.description, style = MaterialTheme.typography.bodySmall, color = if (locked != null) Palette.TextMuted else Palette.Slate)
+                            if (locked != null) Text(locked, style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
                         }
                         if (cost != null && locked == null) OutlinedButton(onClick = { upgrade = u }, enabled = !busy && a.money >= cost) { Text(money(cost)) }
                         else if (cost == null) Tag("MÁX", Palette.Emerald)

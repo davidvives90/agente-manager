@@ -208,8 +208,15 @@ private fun SellerFront(vm: GameViewModel, r: GameRepository, s: NegotiationStat
             StatBar("Paciencia de $seller", s.sellerPatience)
         }
         if (!s.loanDeal && s.isOpen) {
-            SectionCard(title = "Desbloquear la salida") {
-                Text("Ceder % de futura venta (rebaja 15 / 30 / 45%)", style = MaterialTheme.typography.titleSmall)
+            SectionCard(
+                title = "Desbloquear la salida",
+                help = "% de futura venta: el club vendedor se queda un 10/25/40% de una venta futura y rebaja ahora un 15/30/45%.\n\n" +
+                    "Renuncia de primas: el jugador renuncia a su prima de salida (−20%). Solo si confía en ti (satisfacción > 65).\n\n" +
+                    "Cesión: 1 año prestado, 0 € hoy y opción de compra. Los clubes solo ceden jóvenes o suplentes.\n\n" +
+                    "Forzar salida: −30% de golpe, pero quema la paciencia del vendedor, tu relación con su directiva y la del jugador con su míster.\n\n" +
+                    "También puedes ir a «Comprador» y pedirle que suba su oferta o rebajar el sueldo para liberar dinero.",
+            ) {
+                Text("Ceder % de futura venta", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(10, 25, 40).forEach { pct ->
                         val m = AgentMove.SellOn(pct)
@@ -225,22 +232,18 @@ private fun SellerFront(vm: GameViewModel, r: GameRepository, s: NegotiationStat
                     }
                 }
                 ActionRow(
-                    "Renuncia de primas del jugador", "−20%. Exige que confíe en ti (satisfacción ${c.player.agentSatisfaction}/65).",
+                    "Renuncia de primas", "−20% · confianza ${c.player.agentSatisfaction}/65",
                     enabled = !busy && r.sellerMoveAvailable(s, AgentMove.WaiveBonus, c) && c.player.agentSatisfaction > 65,
                 ) { vm.negotiate(s.id, AgentMove.WaiveBonus) }
                 ActionRow(
-                    "Solicitar cesión (1 año)", if (r.loanAcceptable(s, c)) "0 € hoy, con opción de compra. $seller lo aceptaría." else "$seller lo ve como pieza importante: probablemente la rechace.",
+                    "Pedir cesión (1 año)", if (r.loanAcceptable(s, c)) "0 € hoy · la aceptarían" else "Probablemente la rechacen",
                     enabled = !busy && r.sellerMoveAvailable(s, AgentMove.RequestLoan, c),
                 ) { vm.negotiate(s.id, AgentMove.RequestLoan) }
                 ActionRow(
-                    "Forzar salida (transfer request)", "−30% de golpe, pero quema la paciencia y tu relación con $seller, y el jugador choca con su míster.",
+                    "Forzar salida", "−30% · daña relaciones",
                     enabled = !busy && r.sellerMoveAvailable(s, AgentMove.ForceExit, c), danger = true,
                 ) { ask("${c.player.firstName} pedirá públicamente salir. $seller rebajará un 30%, pero tu relación con su directiva y la del jugador con su míster se resentirán." to { vm.negotiate(s.id, AgentMove.ForceExit) }) }
             }
-            if (!s.sellerOk) Text(
-                "Consejo: también puedes ir a «Comprador» y pedirle que suba su oferta o rebajar el sueldo para liberar dinero.",
-                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-            )
         }
     }
 }
@@ -279,7 +282,7 @@ private fun BuyerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState
                 OutlinedButton(onClick = { vm.negotiate(s.id, AgentMove.SalaryForFee) }, enabled = !busy && r.salaryForFeeAvailable(s, c), modifier = Modifier.weight(1f)) { Text("−10% sueldo → traspaso") }
             }
         }
-        if (s.isOpen) SectionCard(title = "Rol garantizado") {
+        if (s.isOpen) SectionCard(title = "Rol garantizado", help = "Prometer más protagonismo compromete al club a pagar más traspaso y comisión, y gusta al jugador. Con 🔒 el director no se lo cree: su nivel no da para ese rol.") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SquadRole.entries.forEach { role ->
                     val credible = r.roleCredible(role, c)
@@ -290,7 +293,6 @@ private fun BuyerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState
                     )
                 }
             }
-            Text("Prometer más protagonismo compromete al club a pagar más traspaso y comisión, y gusta al jugador. Con 🔒 el director no se lo cree.", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
         }
         if (s.isOpen) {
             SectionCard(title = "Términos personales") {
@@ -340,13 +342,12 @@ private fun BuyerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState
 @Composable
 private fun PlayerFront(vm: GameViewModel, r: GameRepository, s: NegotiationState, c: NegotiationContext, pct: Int, busy: Boolean) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionCard(title = "${c.player.fullName} · ${c.player.personality.display}", accent = if (pct >= 75) Palette.Emerald else Palette.Amber) {
-            StatBar("Satisfacción con la oferta", pct, 100, if (pct >= 75) Palette.Emerald else if (pct >= 55) Palette.Amber else Palette.Red, "$pct% (firma sin dudar desde 75%)")
-            Text(
-                "Le influyen el salario y la prima, el prestigio del club, los minutos que tendrá (rol garantizado: ${s.role.display.lowercase()}), " +
-                    "jugar en su país y su entorno (${c.player.environment.display.lowercase()}).",
-                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-            )
+        SectionCard(
+            title = "${c.player.fullName} · ${c.player.personality.display}", accent = if (pct >= 75) Palette.Emerald else Palette.Amber,
+            help = "Con un 75% o más de satisfacción, y los dos clubes de acuerdo, aparece el botón FIRMAR.\n\nLe influyen el salario y la prima, el prestigio del club, los minutos (rol garantizado), jugar en su país y su entorno.\n\nPara subirla: pide más salario o prima en «Comprador», garantízale un rol mayor o intenta convencerle con un argumento (cada uno sirve una vez).",
+        ) {
+            StatBar("Satisfacción con la oferta", pct, 100, if (pct >= 75) Palette.Emerald else if (pct >= 55) Palette.Amber else Palette.Red, "$pct% / 75%")
+            Text("Rol: ${s.role.display} · entorno ${c.player.environment.display.lowercase()}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
         }
         if (s.status == NegotiationStatus.PLAYER_DECISION) {
             Text("Elige un argumento (cada uno, una vez):", style = MaterialTheme.typography.titleSmall, color = Palette.Violet)
@@ -362,12 +363,6 @@ private fun PlayerFront(vm: GameViewModel, r: GameRepository, s: NegotiationStat
                         Text("«${arg.pitch}»", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
                     }
                 }
-            }
-        } else if (s.isLive && pct < 75 && s.kind != NegotiationKind.RENEWAL) {
-            SectionCard(title = "Cómo subir su satisfacción") {
-                Text("• Pide más salario o prima de fichaje en «Comprador».", style = MaterialTheme.typography.bodySmall)
-                Text("• Garantízale un rol mayor (titular o estrella).", style = MaterialTheme.typography.bodySmall)
-                Text("• O firma igualmente e intenta convencerle con un argumento.", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

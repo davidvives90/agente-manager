@@ -8,7 +8,8 @@ player=[("id","Long"),("firstName","String"),("lastName","String"),("age","Int")
 ("injuredWeeks","Int"),("mediaExposure","Int"),("coachRelation","Int"),("hasTutor","Boolean"),("isolatedWeeks","Int"),("frozen","Boolean"),
 ("retired","Boolean"),("calledUp","Boolean"),("shortlisted","Boolean"),("clientSinceSeason","Int"),("recruitedTier","Int"),("recruitedValue","Long"),
 ("timesSoldByAgency","Int"),("clubChangesWhileClient","Int"),
-("loanParentClubId","Long?"),("loanBuyOption","Long"),("preContractClubId","Long?"),("preContractSalary","Long"),("preContractYears","Int"),("careerLog","String")]
+("loanParentClubId","Long?"),("loanBuyOption","Long"),("preContractClubId","Long?"),("preContractSalary","Long"),("preContractYears","Int"),("careerLog","String"),
+("trialClubId","Long?")]
 # Columnas añadidas en la versión 3 de la base de datos (migración 2→3): necesitan valor por defecto
 DEFAULTS={"loanBuyOption":"0","preContractSalary":"0","preContractYears":"0","careerLog":"''"}
 club=[("id","Long"),("name","String"),("leagueId","Long"),("tier","Int"),("country",("Country",E)),("prestige","Int"),("transferBudget","Long"),

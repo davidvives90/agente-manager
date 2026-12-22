@@ -46,6 +46,8 @@ data class AgencyEntity(
     val seed: Long,
     /** Derechos de imagen cobrados esta temporada (para logros/estadística) */
     val imageRightsSeason: Long = 0,
+    /** v0.4: paso del tutorial (0 = sin tutorial) */
+    @androidx.room.ColumnInfo(defaultValue = "0") val tutorialStep: Int = 0,
 )
 
 @Entity(tableName = "leagues")

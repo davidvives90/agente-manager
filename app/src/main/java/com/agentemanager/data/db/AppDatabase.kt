@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RivalEntity::class, ContractEntity::class, EventEntity::class, NegotiationEntity::class, NewsEntity::class,
         TrophyEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,10 +45,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v0.4: tutorial y pruebas con clubes para promesas. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE agency ADD COLUMN tutorialStep INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE players ADD COLUMN trialClubId INTEGER")
+            }
+        }
+
         fun open(context: Context, slot: Int): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, fileName(slot))
                 .setJournalMode(JournalMode.TRUNCATE)
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

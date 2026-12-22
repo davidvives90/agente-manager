@@ -156,6 +156,8 @@ data class Player(
     val preContractYears: Int = 0,
     /** Historial de carrera: "temporada|club|valor;..." */
     val careerLog: String = "",
+    /** Club que le ha visto en una prueba y quiere hacerle una oferta (promesas). */
+    val trialClubId: Long? = null,
 ) {
     val fullName get() = "$firstName $lastName"
     val onLoan get() = loanParentClubId != null
@@ -230,12 +232,28 @@ data class AgentProfile(
 }
 
 /** Niveles de oficina: desbloquean plazas de clientes y acceso a clubes top. */
-enum class OfficeLevel(val display: String, val maxClients: Int, val topClubsAccess: Boolean, val weeklyRent: Long) {
-    CAFE("Mesa en una cafetería", 3, false, 150),
-    SHARED("Despacho compartido", 6, false, 250),
-    OWN("Oficinas propias", 10, true, 1_200),
-    INTERNATIONAL("Sede internacional", 16, true, 6_000),
-    TOWER("Torre corporativa", 25, true, 20_000),
+enum class OfficeLevel(val display: String, val youthSlots: Int, val proSlots: Int, val topClubsAccess: Boolean, val weeklyRent: Long) {
+    CAFE("Mesa en una cafetería", 4, 2, false, 150),
+    SHARED("Despacho compartido", 6, 4, false, 250),
+    OWN("Oficinas propias", 8, 8, true, 1_200),
+    INTERNATIONAL("Sede internacional", 10, 14, true, 6_000),
+    TOWER("Torre corporativa", 12, 22, true, 20_000);
+
+    val maxClients get() = youthSlots + proSlots
+}
+
+/**
+ * Tipo de cliente. Las promesas (≤ 20 años, sin club o en 3ª/4ª) se trabajan todo el año: pruebas,
+ * ofrecerlas a clubes, torneos. Los profesionales viven del mercado, sus clubes y sus entrenadores.
+ */
+enum class ClientType(val display: String, val short: String) {
+    PROMESA("Promesa", "Promesas"),
+    PROFESIONAL("Profesional", "Profesionales");
+
+    companion object {
+        fun of(p: Player, clubTier: Int?): ClientType =
+            if (p.age <= 20 && (p.clubId == null || (clubTier ?: 4) >= 3)) PROMESA else PROFESIONAL
+    }
 }
 
 data class Agency(
@@ -271,9 +289,12 @@ data class Agency(
     /** Ingresos acumulados de la temporada (ranking) */
     val seasonIncome: Long = 0,
     val gameOver: Boolean = false,
+    /** Paso del tutorial (0 = sin tutorial o terminado). */
+    val tutorialStep: Int = 0,
 ) {
     val office: OfficeLevel get() = OfficeLevel.entries[(officeLevel - 1).coerceIn(0, OfficeLevel.entries.size - 1)]
     val maxClients get() = office.maxClients
+    fun slotsFor(t: ClientType) = if (t == ClientType.PROMESA) office.youthSlots else office.proSlots
     val isDeadlineDay get() = phase.isWindow && dayOrWeek == GameCalendar.WINDOW_DAYS
     val actionAvailable get() = if (isDeadlineDay) hour < 24 else actionsLeft > 0
     val actionsPerDay get() = if (privateJet) 2 else 1
@@ -306,7 +327,8 @@ object Valuation {
     /** Valor de mercado estimado (euros) según CA, edad, potencial y contrato. */
     fun marketValue(p: Player): Long {
         if (p.retired) return 0
-        val base = Math.pow(p.ca / 10.0, 4.0) * 800.0
+        // Curva más empinada: los chavales regionales valen miles, las estrellas decenas de millones
+        val base = Math.pow(p.ca / 10.0, 5.0) * 80.0
         val ageFactor = when {
             p.age <= 19 -> 1.0 + (p.pa - p.ca).coerceAtLeast(0) / 60.0
             p.age <= 23 -> 1.0 + (p.pa - p.ca).coerceAtLeast(0) / 90.0

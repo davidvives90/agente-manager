@@ -77,6 +77,11 @@ object Network {
     /** Dar una exclusiva real a un periodista: favor de prensa + carisma para el jugador. */
     fun exclusiveCharisma(p: Player) = 3 + p.charisma / 30
 
+    /** Reunión con el entrenador de un profesional: más confianza, más minutos. */
+    fun coachMeetingChance(p: Player, club: Club, a: Agency): Double =
+        (0.45 + a.agent.network / 50.0 + club.agentRelation / 200.0 + (p.professionalism - 50) / 200.0 + a.reputation / 400.0)
+            .coerceIn(0.15, 0.9)
+
     /** Favor de director para levantar un veto. */
     const val UNVETO_RELATION = -40
 }

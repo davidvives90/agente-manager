@@ -112,10 +112,10 @@ class GameRepository(
 
     // ================================================================== partida nueva
 
-    suspend fun newGame(agencyName: String, agent: AgentProfile, useLegacy: Boolean) = mutex.withLock {
+    suspend fun newGame(agencyName: String, agent: AgentProfile, useLegacy: Boolean, tutorial: Boolean = true) = mutex.withLock {
         val seed = System.currentTimeMillis()
         val w = WorldGenerator(seed).generate(homeCountry = agent.nationality)
-        var a = Agency.create(agencyName, agent)
+        var a = Agency.create(agencyName, agent).copy(tutorialStep = if (tutorial) Tutorial.FIRST else 0)
         if (useLegacy) {
             val (money, rep) = achievements.legacy()
             a = a.copy(money = a.money + money, reputation = (a.reputation + rep).coerceAtMost(100))
@@ -139,12 +139,38 @@ class GameRepository(
             clubCache = null
             postNews(
                 a,
-                "${agent.fullName} abre ${agencyName}: una mesa en una cafetería, un móvil y tres chavales de categoría regional." to Tone.NEUTRAL,
+                "${agent.fullName} abre ${agencyName}: una mesa en una cafetería, un móvil y ningún cliente. Tienes tres chavales apuntados en tu lista." to Tone.NEUTRAL,
                 "Trasfondo: ${agent.background.display}. ${agent.background.description}" to Tone.NEUTRAL,
                 "Se abre el mercado de verano. 15 días, 1 gran movimiento por día. El día 15 es Deadline Day." to Tone.POSITIVE,
             )
         }
         writeMeta()
+    }
+
+    // ================================================================== tutorial
+
+    /** Marca como hecho el paso [step] del tutorial si es el actual. */
+    private suspend fun tutorialDone(step: Tutorial.Step) {
+        val (a, e) = agencyModel()
+        val next = Tutorial.after(a.tutorialStep, step)
+        if (next != a.tutorialStep) saveAgency(a.copy(tutorialStep = next), e)
+    }
+
+    private suspend fun inTutorial(vararg steps: Tutorial.Step): Boolean {
+        val n = agency().tutorialStep
+        return steps.any { it.number == n }
+    }
+
+    /** Botón del paso actual (pasos sin acción propia: bienvenida y calendario). */
+    suspend fun tutorialNext() = mutex.withLock {
+        val (a, e) = agencyModel()
+        val step = Tutorial.step(a.tutorialStep) ?: return@withLock
+        if (step == Tutorial.Step.WELCOME || step == Tutorial.Step.ADVANCE) saveAgency(a.copy(tutorialStep = Tutorial.after(a.tutorialStep, step)), e)
+    }
+
+    suspend fun skipTutorial() = mutex.withLock {
+        val (a, e) = agencyModel()
+        saveAgency(a.copy(tutorialStep = 0), e)
     }
 
     // ================================================================== calendario
@@ -501,13 +527,16 @@ class GameRepository(
 
         val injury = !a.phase.isWindow && WorldSim.injuryNeed(club, a.season, a.dayOrWeek) == p.position
         val need = engine.clubNeed(p, club) + if (injury) 0.3 else 0.0
-        val interest = (need - 0.45) + a.reputation / 150.0 + club.agentRelation / 200.0 + p.charisma / 400.0
-        if (rng.nextDouble() > interest.coerceIn(0.1, 0.95)) {
+        val trialBonus = if (p.trialClubId == club.id) 0.4 else 0.0
+        val interest = (need - 0.45) + a.reputation / 150.0 + club.agentRelation / 200.0 + p.charisma / 400.0 + trialBonus
+        val floor = if (a.tutorialStep == Tutorial.Step.OFFER.number) 0.9 else 0.1
+        if (rng.nextDouble() > interest.coerceIn(floor, 0.95)) {
             postNews(a, "${club.name} declina tu ofrecimiento de ${p.fullName}." to Tone.TENSE)
             return@withLock ActionResult("${club.name} no está interesado en ${p.lastName}. Prueba con otro club.", ok = false)
         }
         val pre = kind == NegotiationKind.FREE_AGENT && p.clubId != null
         val id = openNegotiation(p, club, kind, preContract = pre)
+        tutorialDone(Tutorial.Step.OFFER)
         ActionResult(if (pre) "${club.name} quiere hablar de un precontrato." else "${club.name} quiere hablar. Negociación abierta.", id)
     }
 
@@ -574,7 +603,7 @@ class GameRepository(
             if (s0.isLive && !s.isLive) {
                 val (a, e) = agencyModel()
                 msg = when (s.status) {
-                    NegotiationStatus.AGREED -> finalizeDeal(s, ctxNow.player, a, e)
+                    NegotiationStatus.AGREED -> finalizeDeal(s, ctxNow.player, a, e).also { tutorialDone(Tutorial.Step.NEGOTIATE) }
                     NegotiationStatus.COLLAPSED -> {
                         applyRelations(s, ctxNow.player, a, e)
                         if (s.collapseReason == "FAX") achievements.signal(Signal.FaxFailed)
@@ -666,7 +695,7 @@ class GameRepository(
                 mediaExposure = (p.mediaExposure + if (movingClub) 8 else 2).coerceAtMost(100),
                 charisma = (p.charisma + s.playerCharismaDelta + if (movingClub && buyer.tier == 1) 5 else 0).coerceIn(1, 100),
                 agentSatisfaction = (p.agentSatisfaction + s.satisfactionDelta).coerceIn(0, 100),
-                frozen = false,
+                frozen = false, trialClubId = null,
                 timesSoldByAgency = p.timesSoldByAgency + if (s.kind == NegotiationKind.TRANSFER && !s.loanDeal) 1 else 0,
                 clubChangesWhileClient = p.clubChangesWhileClient + if (movingClub) 1 else 0,
             ).toEntity()
@@ -917,6 +946,7 @@ class GameRepository(
         val rep = ScoutingEngine.report(updated, a2)
         world.updatePlayer(updated.copy(traitKnown = p.traitKnown || rep.traitHint != null).toEntity())
         saveAgency(a2.copy(money = a2.money - cost), agencyModel().second)
+        tutorialDone(Tutorial.Step.FOLLOW)
         ActionResult("Informe de ${p.lastName}: CA ${rep.ca} · PA ${rep.pa} (confianza ${rep.confidence}%)${rep.traitHint?.let { " · $it" } ?: ""}")
     }
 
@@ -941,9 +971,10 @@ class GameRepository(
         val (a, _) = agencyModel()
         val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
         if (p.rivalAgencyId != null) return@withLock ActionResult("${p.lastName} ya tiene agente. Usa el poaching.", ok = false)
-        if (world.clients().size >= a.maxClients) return@withLock ActionResult("Tu oficina no da para más clientes (${a.maxClients}). Mejórala.", ok = false)
+        slotProblem(p, a)?.let { return@withLock ActionResult(it, ok = false) }
         if (!spend(GameCalendar.HOURS_OFFER)) return@withLock ActionResult(noTime(a), ok = false)
-        val chance = Economy.recruitChance(p, a)
+        val tutorialRecruit = a.tutorialStep in Tutorial.Step.FOLLOW.number..Tutorial.Step.RECRUIT.number
+        val chance = if (tutorialRecruit) 1.0 else Economy.recruitChance(p, a)
         val tier = club(p.clubId)?.tier ?: 4
         return@withLock if (rng.nextDouble() < chance) {
             world.updatePlayer(
@@ -953,6 +984,7 @@ class GameRepository(
                 ).toEntity()
             )
             postNews(a, "${p.fullName} firma con tu agencia." to Tone.POSITIVE)
+            if (tutorialRecruit) { val (t, te) = agencyModel(); saveAgency(t.copy(tutorialStep = Tutorial.Step.OFFER.number), te) }
             writeMeta(); emitStatusSignals()
             ActionResult("¡${p.fullName} es tu nuevo cliente!")
         } else ActionResult("${p.fullName} prefiere esperar a otra oferta.", ok = false)
@@ -963,7 +995,7 @@ class GameRepository(
         val (a, _) = agencyModel()
         val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
         val rivalId = p.rivalAgencyId ?: return@withLock ActionResult("${p.lastName} no tiene agente.", ok = false)
-        if (world.clients().size >= a.maxClients) return@withLock ActionResult("Tu oficina no da para más clientes.", ok = false)
+        slotProblem(p, a)?.let { return@withLock ActionResult(it, ok = false) }
         if (!spend(GameCalendar.HOURS_OFFER)) return@withLock ActionResult(noTime(a), ok = false)
         val rivals = commercial.rivals().map { it.toModel() }
         val rival = rivals.first { it.id == rivalId }
@@ -988,6 +1020,76 @@ class GameRepository(
             world.updatePlayer(p.copy(agentSatisfaction = (p.agentSatisfaction + 5).coerceAtMost(100)).toEntity())
             ActionResult("${p.lastName} se queda con ${rival.name}. ${rival.boss} ya sabe que fuiste a por él.", ok = false)
         }
+    }
+
+    // ================================================================== cartera por tipos
+
+    suspend fun clientType(p: Player): ClientType = ClientType.of(p, club(p.clubId)?.tier)
+
+    /** ¿Hay plaza para este jugador según su tipo? null = sí. */
+    private suspend fun slotProblem(p: Player, a: Agency): String? {
+        val type = clientType(p)
+        val used = world.clients().map { it.toModel() }.count { clientType(it) == type }
+        val max = a.slotsFor(type)
+        return if (used >= max) "No te quedan plazas de ${type.display.lowercase()} ($used/$max). Mejora la oficina o libera a alguien." else null
+    }
+
+    // ================================================================== pruebas (promesas) y míster (profesionales)
+
+    suspend fun trialClubs(p: Player): List<Club> =
+        clubs().values.filter { Trials.suitable(p, it) && !it.vetoesAgent }
+            .sortedWith(compareBy<Club> { it.tier }.thenByDescending { it.prestige }).take(25)
+
+    /** Llevar a una promesa a una prueba: funciona con el mercado cerrado. */
+    suspend fun trial(playerId: Long, clubId: Long): ActionResult = mutex.withLock {
+        val (a, _) = agencyModel()
+        val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
+        val club = club(clubId) ?: return@withLock ActionResult("Club no encontrado", ok = false)
+        if (!Trials.available(p, club(p.clubId)?.tier)) return@withLock ActionResult("Las pruebas son para promesas (≤ 20 años, sin club o en 3ª/4ª).", ok = false)
+        if (a.money < Trials.COST) return@withLock ActionResult("La prueba cuesta ${NegotiationEngine.money(Trials.COST)} entre viaje y alojamiento.", ok = false)
+        if (!spend(GameCalendar.HOURS_OFFER)) return@withLock ActionResult(noTime(a), ok = false)
+        val tutorial = a.tutorialStep == Tutorial.Step.OFFER.number
+        val ok = rng.nextDouble() < if (tutorial) 0.95 else Trials.chance(p, club, a)
+        val knowledge = (p.scoutKnowledge + 20).coerceAtMost(100)
+        val (a2, e2) = agencyModel()
+        saveAgency(a2.copy(money = a2.money - Trials.COST), e2)
+        if (!ok) {
+            world.updatePlayer(p.copy(scoutKnowledge = knowledge, morale = (p.morale - 3).coerceAtLeast(0)).toEntity())
+            postNews(a, "${p.fullName} no convence en la prueba con ${club.name}." to Tone.TENSE)
+            return@withLock ActionResult("${club.name} no lo ve todavía. ${p.firstName} vuelve algo tocado (moral −3). Prueba en otro club.", ok = false)
+        }
+        world.updatePlayer(p.copy(scoutKnowledge = knowledge, morale = (p.morale + 6).coerceAtMost(100), trialClubId = club.id).toEntity())
+        postNews(a, "${p.fullName} brilla en la prueba con ${club.name}." to Tone.POSITIVE)
+        val kind = when {
+            p.clubId == null -> NegotiationKind.FREE_AGENT
+            a.phase.isWindow -> NegotiationKind.TRANSFER
+            else -> null
+        }
+        if (kind == null) return@withLock ActionResult("¡${club.name} quiere a ${p.lastName}! Te llamará en cuanto abra el mercado (tendrás ventaja al ofrecérselo).")
+        val id = openNegotiation(player(playerId)!!, club, kind)
+        tutorialDone(Tutorial.Step.OFFER)
+        ActionResult("¡${club.name} quiere a ${p.lastName}! Negociación abierta.", id)
+    }
+
+    /** Reunión con el entrenador de un profesional: confianza y minutos. */
+    suspend fun coachMeeting(playerId: Long): ActionResult = mutex.withLock {
+        val (a, _) = agencyModel()
+        val p = player(playerId) ?: return@withLock ActionResult("Jugador no encontrado", ok = false)
+        val club = club(p.clubId) ?: return@withLock ActionResult("${p.lastName} no tiene club.", ok = false)
+        if (!spend(1)) return@withLock ActionResult(noTime(a), ok = false)
+        val ok = rng.nextDouble() < Network.coachMeetingChance(p, club, a)
+        world.updatePlayer(
+            p.copy(
+                coachRelation = (p.coachRelation + if (ok) 12 else -3).coerceIn(0, 100),
+                morale = (p.morale + if (ok) 4 else 0).coerceAtMost(100),
+                agentSatisfaction = (p.agentSatisfaction + if (ok) 3 else 0).coerceAtMost(100),
+            ).toEntity()
+        )
+        ActionResult(
+            if (ok) "El míster de ${club.name} se compromete a darle más minutos a ${p.lastName} (confianza +12)."
+            else "El míster de ${club.name} no quiere que el agente le diga a quién alinear (confianza −3).",
+            ok = ok,
+        )
     }
 
     // ================================================================== red de contactos y entorno

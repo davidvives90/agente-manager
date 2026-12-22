@@ -23,8 +23,11 @@ class EngineTest {
         assertEquals(20, world.leagues.size)
         assertEquals(5 * 74, world.clubs.size)
         assertEquals(world.clubs.size, world.clubs.map { it.name }.toSet().size)
-        assertEquals(3, world.players.count { it.isClient })
-        assertTrue(world.players.filter { it.isClient }.all { it.age <= 19 })
+        assertEquals(0, world.players.count { it.isClient })
+        val prospects = world.players.filter { it.shortlisted }
+        assertEquals(3, prospects.size)
+        assertTrue(prospects.all { it.age <= 19 && it.rivalAgencyId == null })
+        assertEquals(1, prospects.count { it.clubId == null })
     }
 
     @Test fun modestDemandIsAccepted() {
@@ -147,7 +150,7 @@ class EngineTest {
     @Test fun upgradesCostMoney() {
         val rich = agency.copy(money = 1_000_000)
         val after = Economy.buy(rich, Economy.Upgrade.OFFICE)!!
-        assertEquals(6, after.maxClients)
+        assertEquals(10, after.maxClients)
         assertEquals(2, after.officeLevel)
         assertTrue(after.money < rich.money)
         assertNull(Economy.buy(agency.copy(money = 0), Economy.Upgrade.OFFICE))

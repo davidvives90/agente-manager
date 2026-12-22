@@ -101,11 +101,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun startCreator(slot: Int) { _menu.value = Menu.Creator(slot) }
     fun backToSlots() { _menu.value = Menu.Slots; refreshSlots() }
 
-    fun createGame(slot: Int, agencyName: String, profile: AgentProfile, useLegacy: Boolean) = io {
+    fun createGame(slot: Int, agencyName: String, profile: AgentProfile, useLegacy: Boolean, tutorial: Boolean = true) = io {
         closeCurrent()
         slots.delete(slot)
         val r = GameRepository(AppDatabase.open(getApplication(), slot), slot, slots, achievements)
-        r.newGame(agencyName.ifBlank { "${profile.lastName} Sports" }, profile, useLegacy)
+        r.newGame(agencyName.ifBlank { "${profile.lastName} Sports" }, profile, useLegacy, tutorial)
         _clubs.value = r.clubs()
         backStack.value = listOf(Screen.Main(Tab.OFFICE))
         _menu.value = Menu.Slots
@@ -192,6 +192,10 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun releaseClient(playerId: Long) = act { r -> r.releaseClient(playerId).also { back() } }
     fun buyUpgrade(u: Economy.Upgrade) = act { it.buyUpgrade(u) }
     fun requestLoan() = act { it.requestLoan() }
+    fun tutorialNext() = act { it.tutorialNext(); ActionResult("") }
+    fun skipTutorial() = act { it.skipTutorial(); ActionResult("Tutorial cerrado. La hoja de ruta del Despacho te seguirá orientando.") }
+    fun trial(playerId: Long, clubId: Long) = act { it.trial(playerId, clubId) }
+    fun coachMeeting(playerId: Long) = act { it.coachMeeting(playerId) }
     fun setTitle(t: String) = act { it.setTitle(t); ActionResult("Título: $t") }
 
     // ---- consultas (suspend, en IO)
@@ -203,6 +207,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun player(id: Long): Player? = query { it.player(id) }
     suspend fun suitableClubs(p: Player): List<GameRepository.ClubOption> = query { it.suitableClubs(p) } ?: emptyList()
     suspend fun marketAccess(): MarketAccess? = query { it.marketAccess() }
+    suspend fun trialClubs(p: Player): List<Club> = query { it.trialClubs(p) } ?: emptyList()
     suspend fun search(f: ScoutingEngine.SmartFilter, q: String): List<ScoutedPlayer> = query { it.search(f, q) } ?: emptyList()
     suspend fun sponsorsOf(id: Long): List<SponsorDeal> = query { it.sponsorsOf(id) } ?: emptyList()
     suspend fun standings(): Map<League, List<Club>> = query { it.standings() } ?: emptyMap()

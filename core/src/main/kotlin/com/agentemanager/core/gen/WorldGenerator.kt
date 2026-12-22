@@ -81,18 +81,23 @@ class WorldGenerator(seed: Long) {
             }
         }
 
-        // Tus primeros clientes: juveniles de categoría regional con contratos precarios.
+        // Tus primeros objetivos (no clientes): juveniles regionales ya apuntados en tu lista, sin agente.
+        // Uno de ellos, sin club, para poder trabajarlo con el mercado cerrado.
         val regionalLeague = leagues.first { it.country == homeCountry && it.tier == 4 }
         val regionalClubIds = clubs.filter { it.leagueId == regionalLeague.id }.map { it.id }.toSet()
         val candidates = players.withIndex()
             .filter { it.value.clubId in regionalClubIds && it.value.age <= 19 }
             .shuffled(rng)
             .take(startingClients)
-        candidates.forEach { (i, p) ->
-            players[i] = p.copy(
-                isClient = true, agentFeePct = 8, pa = (p.pa + rng.nextInt(10, 40)).coerceAtMost(190), rivalAgencyId = null,
-                agentSatisfaction = 65, clientSinceSeason = 1, recruitedTier = 4, recruitedValue = p.marketValue,
+        candidates.forEachIndexed { n, (i, p) ->
+            var q = p.copy(
+                pa = (p.pa + rng.nextInt(10, 40)).coerceAtMost(190), rivalAgencyId = null, shortlisted = true, scoutKnowledge = 10,
+                clubId = if (n == 0) null else p.clubId, salary = if (n == 0) 0 else p.salary,
+                contractYearsLeft = if (n == 0) 0 else p.contractYearsLeft, releaseClause = if (n == 0) 0 else p.releaseClause,
             )
+            // Que se puedan ver y fichar desde una cafetería (valor ≤ 200 k€)
+            while (q.marketValue > 200_000 && q.pa > q.ca + 5) q = q.copy(pa = q.pa - 5)
+            players[i] = q
         }
 
         return World(leagues, clubs, players, rivals)

@@ -12,7 +12,7 @@ fun AgencyEntity.toModel() = Agency(
     lawyers = lawyers, marketers = marketers, medicalTeam = medicalTeam, vipBox = vipBox, privateJet = privateJet,
     season = season, phase = Phase.valueOf(phase), dayOrWeek = dayOrWeek, actionsLeft = actionsLeft, hour = hour,
     morality = morality, favorsCoach = favorsCoach, favorsDirector = favorsDirector, favorsPress = favorsPress,
-    loan = loan, weeksInRed = weeksInRed, seasonIncome = seasonIncome, gameOver = gameOver,
+    loan = loan, weeksInRed = weeksInRed, seasonIncome = seasonIncome, gameOver = gameOver, tutorialStep = tutorialStep,
     agent = AgentProfile(
         firstName = agentFirstName, lastName = agentLastName, nationality = Country.valueOf(agentNationality), age = agentAge,
         background = Background.valueOf(agentBackground), negotiation = agentNegotiation, scouting = agentScouting,
@@ -30,6 +30,7 @@ fun Agency.toEntity(seed: Long, imageRightsSeason: Long) = AgencyEntity(
     agentAge = agent.age, agentBackground = agent.background.name, agentNegotiation = agent.negotiation,
     agentScouting = agent.scouting, agentMarketing = agent.marketing, agentCrisis = agent.crisis,
     agentNetwork = agent.network, agentTitle = agent.title, seed = seed, imageRightsSeason = imageRightsSeason,
+    tutorialStep = tutorialStep,
 )
 
 fun League.toEntity() = LeagueEntity(id, country.name, name, tier)

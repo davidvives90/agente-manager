@@ -23,7 +23,8 @@ import com.agentemanager.ui.theme.Palette
 fun MarketScreen(vm: GameViewModel) {
     val agency by vm.agency.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    var filter by remember { mutableStateOf(ScoutingEngine.SmartFilter.YOUTH) }
+    // En el tutorial se abre directamente en tu lista (los tres chavales apuntados)
+    var filter by remember { mutableStateOf(if ((agency?.tutorialStep ?: 0) in 1..3) ScoutingEngine.SmartFilter.SHORTLIST else ScoutingEngine.SmartFilter.YOUTH) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ScoutedPlayer>?>(null) }
     var access by remember { mutableStateOf<MarketAccess?>(null) }
@@ -32,23 +33,32 @@ fun MarketScreen(vm: GameViewModel) {
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("Mercado y scouting", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Departamento: ${a.scouts}★ · nunca ves la verdad exacta de un jugador ajeno; las horquillas se estrechan con nivel y seguimiento.",
-                style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Mercado", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                HelpIcon(
+                    "Cómo funciona el scouting",
+                    "Nunca ves el nivel exacto de un jugador ajeno: ves una horquilla de CA (nivel actual) y PA (techo). Se estrecha con tus ojeadores (${a.scouts}★) y cada vez que lo sigues.\n\n" +
+                        "Seguir a un jugador también revela rasgos ocultos (desarrollo tardío, propenso a lesiones, mentalidad ganadora…).\n\n" +
+                        "Toca una tarjeta para ver la ficha y captarlo para tu agencia.",
+                )
+            }
         }
         access?.let { acc ->
             item {
-                SectionCard(title = "Tu radar · nivel ${acc.level}/4", accent = if (acc.level < 4) Palette.Amber else Palette.Emerald) {
+                SectionCard(
+                    title = "Tu radar · nivel ${acc.level}/4", accent = if (acc.level < 4) Palette.Amber else Palette.Emerald,
+                    help = "Lo que ves del mercado depende de tu reputación y tu oficina. Desde una cafetería solo te cogen el teléfono jugadores de 3ª/4ª, juveniles y libres.",
+                ) {
                     Text(acc.label, style = MaterialTheme.typography.bodyMedium)
                     acc.nextUnlock?.let { Text("🔒 $it", style = MaterialTheme.typography.bodySmall, color = Palette.Amber) }
                 }
             }
         }
         item {
-            SectionCard(title = "Torneo sub-19", accent = Palette.Blue) {
-                Text("5 promesas de categoría regional a tu lista; las que has visto en persona firman más fácil contigo. Puede salir una joya… o nada.", style = MaterialTheme.typography.bodySmall)
+            SectionCard(
+                title = "Torneo sub-19", accent = Palette.Blue,
+                help = "Añade 5 promesas de categoría regional a tu lista. Las que has visto en persona firman más fácil contigo. Puede salir una joya… o nada. Funciona con el mercado cerrado.",
+            ) {
                 val cost = ScoutingEngine.tournamentCost(a)
                 Button(onClick = { vm.youthTournament() }, enabled = !busy && a.actionAvailable) { Text(if (cost == 0L) "Ir al torneo (vas tú, gratis)" else "Mandar ojeador (${money(cost)})") }
                 if (!a.actionAvailable) Text("Sin acciones disponibles en este turno.", style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
@@ -65,7 +75,7 @@ fun MarketScreen(vm: GameViewModel) {
             OutlinedTextField(query, { query = it }, label = { Text("Buscar jugador o club") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         if (filter == ScoutingEngine.SmartFilter.UNHAPPY) item {
-            Text("Radar de poaching: estrellas descontentas con su agente actual.", style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
+            SectionLabel("Descontentos con su agente", help = "Jugadores que podrías robarle a una agencia rival. Cuesta moralidad y la relación con esa agencia.", color = Palette.Amber)
         }
         val r = results
         if (r == null) item { CircularProgressIndicator(color = Palette.Emerald) }

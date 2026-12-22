@@ -36,6 +36,8 @@ fun AgentCreatorScreen(vm: GameViewModel, slot: Int, snackbar: SnackbarHostState
     val titles = remember(unlocked) { vm.achievements.titles() }
     var title by remember { mutableStateOf("Novato") }
     var legacy by remember { mutableStateOf(true) }
+    // Tutorial activado por defecto en la primera partida (sin logros todavía)
+    var tutorial by remember { mutableStateOf(unlocked.isEmpty()) }
     val (legacyMoney, legacyRep) = vm.achievements.legacy()
 
     fun profile() = AgentProfile(
@@ -127,8 +129,18 @@ fun AgentCreatorScreen(vm: GameViewModel, slot: Int, snackbar: SnackbarHostState
                 }
             }
 
+            SectionCard(help = "Empiezas sin clientes. El tutorial te guía paso a paso para fichar a tu primer futbolista, buscarle club y cerrar tu primera negociación. Puedes saltarlo en cualquier momento desde el Despacho.") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tutorial guiado", style = MaterialTheme.typography.titleSmall)
+                        Text("Aprende a fichar a tu primer jugador", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                    }
+                    Switch(tutorial, { tutorial = it })
+                }
+            }
+
             Button(
-                onClick = { vm.createGame(slot, agencyName, profile(), legacy && legacyMoney > 0) },
+                onClick = { vm.createGame(slot, agencyName, profile(), legacy && legacyMoney > 0, tutorial) },
                 enabled = !busy && left == 0, modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text(if (busy) "Generando 5 países, 20 ligas y miles de jugadores…" else if (left > 0) "Reparte los $left puntos que faltan" else "Abrir la agencia") }
             Spacer(Modifier.height(24.dp))

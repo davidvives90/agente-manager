@@ -26,6 +26,7 @@ import com.agentemanager.core.engine.Economy
 import com.agentemanager.core.engine.MarketingEngine
 import com.agentemanager.core.engine.ScoutReport
 import com.agentemanager.core.engine.ScoutingEngine
+import com.agentemanager.core.engine.Trials
 import com.agentemanager.core.model.*
 import com.agentemanager.data.repo.GameRepository
 import com.agentemanager.ui.components.*
@@ -76,7 +77,8 @@ private fun TraitBar(label: String, value: Pair<String, Int>, goodHigh: Boolean 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ClientCard(p: Player, club: Club?, report: ScoutReport, load: Int, onMove: () -> Unit, onManage: () -> Unit) {
+fun ClientCard(p: Player, club: Club?, report: ScoutReport, load: Int, onMove: () -> Unit, onManage: () -> Unit, trialClub: String? = null) {
+    val type = ClientType.of(p, club?.tier)
     SectionCard(onClick = onManage) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -105,9 +107,10 @@ fun ClientCard(p: Player, club: Club?, report: ScoutReport, load: Int, onMove: (
             if (load > p.personality.mediaLoadCap) Tag("SOBRECARGA MEDIÁTICA", Palette.Amber)
             if (p.environment == Environment.TOXIC) Tag("ENTORNO TÓXICO", Palette.Red)
             if (p.calledUp) Tag("SELECCIÓN", Palette.Violet)
+            trialClub?.let { Tag("LE QUIERE ${it.uppercase()}", Palette.Emerald) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onMove, modifier = Modifier.weight(1f)) { Text("Negociar / Mover") }
+            Button(onClick = onMove, modifier = Modifier.weight(1f)) { Text(if (type == ClientType.PROMESA) "Prueba / Ofrecer" else "Negociar / Mover") }
             OutlinedButton(onClick = onManage, modifier = Modifier.weight(1f)) { Text("Gestionar") }
         }
     }
@@ -123,27 +126,44 @@ fun ClientsScreen(vm: GameViewModel) {
     val a = agency ?: return
     val loads = sponsors.groupBy { it.playerId }.mapValues { (_, l) -> MarketingEngine.weeklyLoad(l) }
     var moving by remember { mutableStateOf<Player?>(null) }
+    val groups = clients.groupBy { ClientType.of(it, clubs[it.clubId]?.tier) }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("Cartera · ${clients.size}/${a.maxClients}", style = MaterialTheme.typography.headlineSmall)
-            Text("Valor total ${money(clients.sumOf { it.marketValue })} · comisión cada 4 semanas ${money(clients.sumOf { Economy.monthlyClientCommission(it) })}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Cartera", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                HelpIcon(
+                    "Dos tipos de cliente",
+                    "PROMESAS (≤ 20 años, sin club o en 3ª/4ª): el mercado no les afecta. Puedes trabajarlas todo el año: llevarlas a pruebas, ofrecerlas a clubes si están libres y buscarlas en torneos sub-19.\n\n" +
+                        "PROFESIONALES: tienen su liga y su rutina. Se trabajan con los clubes (traspasos, cesiones y renovaciones en el mercado) y con sus entrenadores (minutos y confianza).\n\n" +
+                        "Cada oficina tiene plazas de cada tipo. Una promesa que da el salto a 1ª/2ª pasa a profesional.",
+                )
+            }
+            Text("Valor ${money(clients.sumOf { it.marketValue })} · comisiones ${money(clients.sumOf { Economy.monthlyClientCommission(it) })} cada 4 semanas", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
         }
-        items(clients, key = { it.id }) { p ->
-            ClientCard(
-                p, clubs[p.clubId], ScoutingEngine.report(p, a), loads[p.id] ?: 0,
-                onMove = { moving = p }, onManage = { vm.open(Screen.PlayerDetail(p.id)) },
-            )
-        }
-        if (clients.size < a.maxClients) item {
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .border(1.5.dp, Palette.Emerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                    .clickable { vm.tab(Tab.MARKET) }.padding(22.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("+ Captar nuevo futbolista", style = MaterialTheme.typography.titleMedium, color = Palette.Emerald)
-                    Text("${a.maxClients - clients.size} plazas libres · juveniles, libres y torneos sub-19", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, textAlign = TextAlign.Center)
+        ClientType.entries.forEach { type ->
+            val list = groups[type].orEmpty()
+            val max = a.slotsFor(type)
+            item(key = "h_${type.name}") {
+                SectionLabel("${type.short} · ${list.size}/$max", color = if (type == ClientType.PROMESA) Palette.Blue else Palette.Violet)
+            }
+            items(list, key = { it.id }) { p ->
+                ClientCard(
+                    p, clubs[p.clubId], ScoutingEngine.report(p, a), loads[p.id] ?: 0,
+                    onMove = { moving = p }, onManage = { vm.open(Screen.PlayerDetail(p.id)) },
+                    trialClub = p.trialClubId?.let { clubs[it]?.name },
+                )
+            }
+            if (list.size < max) item(key = "add_${type.name}") {
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .border(1.5.dp, Palette.Emerald.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .clickable { vm.tab(Tab.MARKET) }.padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (type == ClientType.PROMESA) "+ Captar una promesa" else "+ Captar un profesional", style = MaterialTheme.typography.titleSmall, color = Palette.Emerald)
+                        Text("${max - list.size} plaza${if (max - list.size > 1) "s" else ""} libre${if (max - list.size > 1) "s" else ""}", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted, textAlign = TextAlign.Center)
+                    }
                 }
             }
         }
@@ -154,23 +174,58 @@ fun ClientsScreen(vm: GameViewModel) {
 // ------------------------------------------------------------------ Ofrecer / mover
 
 @Composable
-fun MoveDialog(vm: GameViewModel, p: Player, a: Agency, onDismiss: () -> Unit) {
+fun MoveDialog(vm: GameViewModel, p: Player, a: Agency, onDismiss: () -> Unit, startInTrial: Boolean = false) {
     val repo by vm.repo.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val (kind, why) = repo?.offerMode(p, a) ?: (null to "")
+    val canTrial = Trials.available(p, vm.clubs.value[p.clubId]?.tier)
+    var trialMode by remember { mutableStateOf(canTrial && (startInTrial || kind == null)) }
     var list by remember { mutableStateOf<List<GameRepository.ClubOption>?>(null) }
+    var trials by remember { mutableStateOf<List<Club>?>(null) }
     LaunchedEffect(p.id, kind) { if (kind != null) list = vm.suitableClubs(p) }
+    LaunchedEffect(p.id, canTrial) { if (canTrial) trials = vm.trialClubs(p) }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Palette.Surface,
-        title = { Text("Mover a ${p.lastName}") },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(p.lastName, modifier = Modifier.weight(1f))
+                HelpIcon(
+                    "Mover a un jugador",
+                    "Ofrecer: abre una negociación con el club que elijas. Los traspasos y cesiones solo con el mercado abierto; los jugadores libres y los precontratos (último año) en cualquier momento.\n\n" +
+                        "Prueba (solo promesas, ${money(Trials.COST)}): el club ve al chaval entrenar. Si convence y está libre, le ofrecen contrato al momento; si tiene club, se lo apuntan y tendrás ventaja al ofrecérselo en el mercado.",
+                )
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(why, style = MaterialTheme.typography.bodySmall, color = if (kind != null) Palette.Emerald else Palette.Amber)
-                if (p.clubId != null && p.contractYearsLeft <= 2) OutlinedButton(onClick = { onDismiss(); vm.startRenewal(p.id) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                if (canTrial) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = !trialMode, onClick = { trialMode = false }, label = { Text("Ofrecer") })
+                    FilterChip(selected = trialMode, onClick = { trialMode = true }, label = { Text("Prueba · ${money(Trials.COST)}") })
+                }
+                if (p.clubId != null && p.contractYearsLeft <= 2 && !trialMode) OutlinedButton(onClick = { onDismiss(); vm.startRenewal(p.id) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text("Renovar con su club")
                 }
-                if (kind != null) {
-                    Text(if (a.phase.isWindow) "Elige destino (también puedes pedir una cesión dentro de la negociación):" else "Elige destino:", style = MaterialTheme.typography.labelSmall, color = Palette.TextMuted)
+                if (trialMode) {
+                    val t = trials
+                    if (t == null) CircularProgressIndicator(color = Palette.Emerald)
+                    else if (t.isEmpty()) EmptyHint("Ningún club encaja ahora con su nivel.")
+                    else LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                        items(t, key = { it.id }) { c ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable(enabled = !busy && a.actionAvailable) { onDismiss(); vm.trial(p.id, c.id) }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name, style = MaterialTheme.typography.titleSmall)
+                                    Text("${c.country.display} · ${c.tier}ª", style = MaterialTheme.typography.bodySmall, color = Palette.TextMuted)
+                                }
+                                if (p.trialClubId == c.id) Tag("YA LE QUIERE", Palette.Emerald)
+                            }
+                        }
+                    }
+                } else if (kind == null) Text(why, style = MaterialTheme.typography.bodySmall, color = Palette.Amber)
+                if (!trialMode && kind != null) {
+                    Text(why, style = MaterialTheme.typography.bodySmall, color = Palette.Emerald)
                     val l = list
                     if (l == null) CircularProgressIndicator(color = Palette.Emerald)
                     else LazyColumn(Modifier.heightIn(max = 380.dp)) {
@@ -192,7 +247,8 @@ fun MoveDialog(vm: GameViewModel, p: Player, a: Agency, onDismiss: () -> Unit) {
                                         style = MaterialTheme.typography.bodySmall, color = if (blocked) Palette.Red else Palette.TextMuted,
                                     )
                                 }
-                                if (o.injuryNeed) Tag("BAJA EN SU PUESTO", Palette.Emerald)
+                                if (p.trialClubId == c.id) Tag("LE QUIERE", Palette.Emerald)
+                                else if (o.injuryNeed) Tag("BAJA EN SU PUESTO", Palette.Emerald)
                             }
                         }
                     }
@@ -258,14 +314,32 @@ private fun ContractTab(vm: GameViewModel, p: Player, club: Club?, report: Scout
     val allSponsors by vm.sponsors.collectAsStateWithLifecycle()
     val deals = allSponsors.filter { it.playerId == p.id }
     var moving by remember { mutableStateOf(false) }
+    var trialStart by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val type = ClientType.of(p, club?.tier)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Acciones principales arriba
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { moving = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(if (a.phase.isWindow) "Ofrecer / Cesión" else "Ofrecer a clubes") }
-            OutlinedButton(onClick = { vm.startRenewal(p.id) }, enabled = !busy && p.clubId != null && p.contractYearsLeft <= 2, modifier = Modifier.weight(1f)) { Text("Renovar") }
+        // Rutina según el tipo de cliente
+        SectionCard(
+            title = type.display, accent = if (type == ClientType.PROMESA) Palette.Blue else Palette.Violet,
+            help = if (type == ClientType.PROMESA)
+                "Las promesas se trabajan todo el año: pruebas con clubes, ofrecerlas si están libres y charlas para mantenerlas motivadas."
+            else "Los profesionales se mueven en el mercado (traspaso, cesión) y se cuidan con el míster: una reunión mejora su confianza y sus minutos.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (type == ClientType.PROMESA) {
+                    Button(onClick = { trialStart = true; moving = true }, enabled = !busy && a.actionAvailable, modifier = Modifier.weight(1f)) { Text("Prueba") }
+                    OutlinedButton(onClick = { trialStart = false; moving = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Ofrecer") }
+                } else {
+                    Button(onClick = { trialStart = false; moving = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text(if (a.phase.isWindow) "Ofrecer / Cesión" else "Ofrecer") }
+                    OutlinedButton(onClick = { vm.coachMeeting(p.id) }, enabled = !busy && a.actionAvailable && p.clubId != null, modifier = Modifier.weight(1f)) { Text("Ver al míster") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.startRenewal(p.id) }, enabled = !busy && p.clubId != null && p.contractYearsLeft <= 2, modifier = Modifier.weight(1f)) { Text("Renovar") }
+                OutlinedButton(onClick = { vm.searchSponsor(p.id) }, enabled = !busy && a.actionAvailable, modifier = Modifier.weight(1f)) { Text("Patrocinador") }
+            }
+            p.trialClubId?.let { KeyValue("Le quiere tras la prueba", vm.clubs.value[it]?.name ?: "—", Palette.Emerald) }
         }
-        OutlinedButton(onClick = { vm.searchSponsor(p.id) }, enabled = !busy && a.actionAvailable, modifier = Modifier.fillMaxWidth()) { Text("Buscar patrocinador") }
 
         SectionCard(title = "Contrato") {
             StatBar("Calidad actual (CA)", p.ca, 200, Palette.Emerald)
@@ -300,7 +374,7 @@ private fun ContractTab(vm: GameViewModel, p: Player, club: Club?, report: Scout
             Text("Desvincular cliente", color = Palette.Red)
         }
     }
-    if (moving) MoveDialog(vm, p, a, onDismiss = { moving = false })
+    if (moving) MoveDialog(vm, p, a, onDismiss = { moving = false }, startInTrial = trialStart)
     confirm?.let { (t, act) -> ConfirmDialog("Confirmar", t, "Confirmar", danger = true, onConfirm = act, onDismiss = { confirm = null }) }
 }
 

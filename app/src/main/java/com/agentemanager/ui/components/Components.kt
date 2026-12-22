@@ -47,6 +47,8 @@ fun SectionCard(
     title: String? = null,
     accent: Color? = null,
     onClick: (() -> Unit)? = null,
+    /** Explicación escondida tras un icono «?» en la cabecera. */
+    help: String? = null,
     trailing: @Composable (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -61,16 +63,44 @@ fun SectionCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (title != null || trailing != null) {
+        if (title != null || trailing != null || help != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (title != null) Text(
                     title.uppercase(), style = MaterialTheme.typography.labelSmall,
                     color = accent ?: Palette.TextMuted, modifier = Modifier.weight(1f),
-                )
+                ) else Spacer(Modifier.weight(1f))
                 trailing?.invoke()
+                if (help != null) HelpIcon(title ?: "Ayuda", help)
             }
         }
         content()
+    }
+}
+
+/** Icono «?» discreto: la explicación larga solo aparece si el jugador la pide. */
+@Composable
+fun HelpIcon(title: String, text: String) {
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Box(
+        Modifier.padding(start = 6.dp).size(22.dp).clip(RoundedCornerShape(11.dp))
+            .border(1.dp, Palette.Outline, RoundedCornerShape(11.dp))
+            .clickable { open = true },
+        contentAlignment = Alignment.Center,
+    ) { Text("?", style = MaterialTheme.typography.labelMedium, color = Palette.TextMuted, fontWeight = FontWeight.Bold) }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text(title) },
+        text = { Text(text, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("Entendido") } },
+    )
+}
+
+/** Título de bloque con ayuda opcional, para listas sin tarjeta. */
+@Composable
+fun SectionLabel(text: String, help: String? = null, color: Color = Palette.TextMuted) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(text.uppercase(), style = MaterialTheme.typography.labelSmall, color = color, modifier = Modifier.weight(1f))
+        if (help != null) HelpIcon(text, help)
     }
 }
 
