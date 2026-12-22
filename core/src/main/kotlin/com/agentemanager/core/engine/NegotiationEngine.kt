@@ -152,7 +152,8 @@ class NegotiationEngine(private val rng: Random = Random.Default) {
             bonusProbability = 50,
             releaseClause = (l.minReleaseClause * 1.6).roundToLong(),
             sellOnPct = 0,
-            agentFeePct = (l.maxAgentFeePct - 3).coerceAtLeast(3),
+            // Comisión de partida razonable (5% mínimo): aceptar la oferta tal cual no debe arruinar al novato
+            agentFeePct = (l.maxAgentFeePct - 2).coerceAtLeast(5).coerceAtMost(l.maxAgentFeePct),
             hiddenCommission = 0,
         )
     }

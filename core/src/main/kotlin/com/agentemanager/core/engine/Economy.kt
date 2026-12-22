@@ -28,7 +28,7 @@ object Economy {
      * Escala con el salario pactado. Las cesiones cobran la mitad.
      */
     fun signingFee(clubTier: Int, salary: Long, loan: Boolean = false): Long {
-        val (min, max) = when (clubTier) { 4 -> 600L to 1_500L; 3 -> 1_000L to 3_000L; 2 -> 5_000L to 15_000L; else -> 20_000L to 100_000L }
+        val (min, max) = when (clubTier) { 4 -> 1_200L to 2_500L; 3 -> 1_500L to 3_000L; 2 -> 5_000L to 15_000L; else -> 20_000L to 100_000L }
         val fee = (salary * 0.08).roundToLong().coerceIn(min, max)
         return if (loan) fee / 2 else fee
     }
@@ -104,9 +104,21 @@ object Economy {
 
     /** Gastos fijos por semana: alquiler, nóminas, tutores e intereses del préstamo. */
     fun weeklyCosts(a: Agency, tutors: Int = 0): Long =
-        a.office.weeklyRent + a.scouts * 300L + a.lawyers * 900L + a.marketers * 700L +
+        a.office.weeklyRent + staffCost(a) +
             (if (a.medicalTeam) 1_000L else 0L) + (if (a.vipBox) 2_000L else 0L) + (if (a.privateJet) 15_000L else 0L) +
             tutors * TUTOR_WEEKLY + (a.loan * LOAN_WEEKLY_INTEREST).roundToLong()
+
+    /**
+     * Nóminas del personal. El primer nivel del departamento de tu trasfondo eres tú mismo
+     * (el ex-ojeador hace de ojeador, el abogado de abogado…), así que no cobra.
+     */
+    fun staffCost(a: Agency): Long {
+        val b = a.agent.background
+        val scouts = (a.scouts - if (b == Background.SCOUT) 1 else 0).coerceAtLeast(0)
+        val lawyers = (a.lawyers - if (b == Background.LAWYER) 1 else 0).coerceAtLeast(0)
+        val marketers = (a.marketers - if (b == Background.MARKETING) 1 else 0).coerceAtLeast(0)
+        return scouts * 300L + lawyers * 900L + marketers * 700L
+    }
 
     /** Amortización automática del préstamo cuando hay caja. */
     fun loanRepayment(a: Agency): Long = if (a.loan > 0 && a.money > 20_000) minOf(a.loan, (a.money - 20_000) / 5) else 0

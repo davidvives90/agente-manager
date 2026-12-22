@@ -11,7 +11,7 @@ permissions:
 
 env:
   # Versión publicada: sube MINOR a mano al cambiar de fase; el último número es el nº de ejecución.
-  APP_VERSION: 0.4.${{ github.run_number }}
+  APP_VERSION: 0.5.${{ github.run_number }}
 
 jobs:
   build:
@@ -29,10 +29,27 @@ jobs:
       - name: Tests del motor (:core)
         run: ./gradlew :core:test --stacktrace
 
+      # Clave de firma fija: si existen los secretos, todas las versiones se firman igual
+      # y el móvil acepta actualizarlas sin desinstalar (las partidas se conservan).
+      - name: Preparar clave de firma
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Firma: clave fija de los secretos del repositorio"
+          else
+            echo "::warning::Sin secreto KEYSTORE_BASE64: el APK se firma con una clave temporal y habrá que desinstalar para actualizar."
+          fi
+
       - name: Compilar APK
         env:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ env.APP_VERSION }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Renombrar APK
@@ -46,9 +63,55 @@ jobs:
           name: AgenteManager-apk
           path: dist/*.apk
 
+  # Prueba de humo: instala el APK en un emulador Android, lo abre y lo aporrea con
+  # 1.500 toques aleatorios (monkey). Si la app se cierra sola, no se publica la Release.
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgenteManager-apk
+          path: dist
+
+      - name: Activar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Arrancar en emulador
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb install -r dist/*.apk
+            adb logcat -c
+            adb shell am start -W -n com.agentemanager/.MainActivity
+            sleep 8
+            adb shell pidof com.agentemanager || (adb logcat -d -b crash; exit 1)
+            adb shell monkey -p com.agentemanager --pct-syskeys 0 --pct-appswitch 0 --throttle 120 -s 42 -v 1500 > monkey.txt || true
+            tail -n 20 monkey.txt
+            if grep -q "CRASH\|ANR in" monkey.txt; then grep -A30 "CRASH\|ANR in" monkey.txt | head -80; adb logcat -d -b crash | tail -80; exit 1; fi
+            echo "Sin cierres en 1.500 toques"
+
+  release:
+    needs: [build, smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgenteManager-apk
+          path: dist
+
       # Cada push a main publica una Release con el APK (crea el tag automáticamente).
       - name: Publicar Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
